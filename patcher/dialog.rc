@@ -1,0 +1,11 @@
+1 DIALOG 0, 0, 300, 77
+STYLE 0x80C808C0
+CAPTION "NFS II SE Direct3D Patcher"
+FONT 8, "MS Sans Serif"
+BEGIN
+    LTEXT "&Game folder containing NFS2SEA.EXE", -1, 8, 8, 284, 10
+    EDITTEXT 100, 8, 22, 230, 14, 0x0080
+    PUSHBUTTON "&Browse...", 101, 242, 21, 50, 16
+    DEFPUSHBUTTON "&Generate", 1, 187, 53, 50, 16
+    PUSHBUTTON "Close", 2, 242, 53, 50, 16
+END

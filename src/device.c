@@ -156,8 +156,8 @@ static DWORD configured_width(void)
     DWORD n = GetModuleFileNameA(NULL, path, sizeof(path));
     if (!n || n >= sizeof(path)) return 640;
     while (n && path[n-1] != '\\' && path[n-1] != '/') --n;
-    if (n + sizeof("NFS2D3D.INI") > sizeof(path)) return 640;
-    memcpy(path+n, "NFS2D3D.INI", sizeof("NFS2D3D.INI"));
+    if (n + sizeof("NFS2SED3D.INI") > sizeof(path)) return 640;
+    memcpy(path+n, "NFS2SED3D.INI", sizeof("NFS2SED3D.INI"));
     DWORD w = GetPrivateProfileIntA("Display", "Width", 640, path);
     for (unsigned i = 0; i < sizeof(widths)/sizeof(*widths); ++i)
         if (w == widths[i]) return w;

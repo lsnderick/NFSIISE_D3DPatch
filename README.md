@@ -1,18 +1,19 @@
 # Need for Speed II SE – Direct3D 5
 
-`NFS2D3D.EXE` adds native Direct3D 5 rendering to the Windows version of *Need for Speed II Special Edition*. It runs alongside the original executable and uses the cars, tracks, menus and sound from your installation. The renderer is built into the EXE.
+`NFS2SED3D.EXE` adds native Direct3D 5 rendering to the Windows version of *Need for Speed II Special Edition*. It runs alongside the original executable and uses the cars, tracks, menus and sound from your installation. The renderer is built into the EXE.
 
 ## Installation
 
-1. Install a supported edition of the game and insert its CD.
-2. Extract `NFS2D3D.EXE` into the game folder alongside `NFS2SEA.EXE` and `INSTALL.WIN`. If you want to select a resolution, also copy `NFS2D3D.INI`. You can keep the INI from an earlier build.
-3. Start `NFS2D3D.EXE`. If you create a shortcut, set its working directory to the game folder.
+1. Install a supported edition of *Need for Speed II Special Edition*.
+2. Extract and run `NFSIISE_D3D_Patcher.exe`. Click **Browse** and select the game folder containing your original `NFS2SEA.EXE`, or type the folder path.
+3. Click **Generate**. The patcher verifies the original and creates `NFS2SED3D.EXE` and `NFS2SED3D.INI` alongside it. Your original executable stays available.
+4. Insert the game CD and run `NFS2SED3D.EXE`. If you create a shortcut, set its working directory to the game folder.
 
-If you are upgrading from the DLL-based test build, the new EXE can run with `NFS2D3D.DLL` removed. To keep both builds for comparison, rename the older EXE before extracting the new one and keep its DLL. The original shortcuts still start the original game.
+The patcher keeps an existing `NFS2SED3D.INI`. When upgrading from a build with `NFS2D3D.INI`, it copies your settings to the new filename if needed. Generating again recognizes an identical output EXE. If a different `NFS2SED3D.EXE` already exists, rename it before generating. The patcher requires write access to the selected folder.
 
 ## Display settings
 
-The default is 640×480. Set `Width` under `[Display]` in `NFS2D3D.INI` and restart the game. The height follows the selected width.
+The default is 640×480. Set `Width` under `[Display]` in `NFS2SED3D.INI` and restart the game. The height follows the selected width.
 
 | Width | Fullscreen resolution |
 | ---: | --- |
@@ -55,12 +56,17 @@ On a development computer, install Python 3, Zig 0.13.0 and the Python package `
 
 ```sh
 python -m pip install pefile==2024.8.26
-python tools/build.py --zig zig
-python tools/make_exe.py /path/to/NFS2SEA.EXE build/NFS2D3D.EXE
-python tests/check_image.py /path/to/NFS2SEA.EXE build/NFS2D3D.EXE
+python tools/build_patcher.py /path/to/NFS2SEA.EXE --zig zig
 ```
 
-The generator writes to a new output file. Choose an unused output filename for subsequent builds. Copy the generated EXE and optional INI to the game folder. The intermediate renderer image is needed only on the development computer. The retail game files belong to their respective rights holders.
+Distribute `build/NFSIISE_D3D_Patcher.zip`, which contains the standalone Win32 patcher. The retail executable is a local build input. The patcher includes the new renderer and the instructions for reconstructing the Direct3D version from the player's copy. Python, Zig and DirectX are only needed for their respective development or game-rendering tasks. The patcher itself uses the Windows 95 shell and standard Win32 APIs.
+
+To generate an independent reference EXE on the development computer, run the following commands after building the patcher. Choose a fresh output path.
+
+```sh
+python tools/make_exe.py /path/to/NFS2SEA.EXE build/NFS2SED3D.EXE
+python tests/check_image.py /path/to/NFS2SEA.EXE build/NFS2SED3D.EXE
+```
 
 ### NFS III renderer reference
 
