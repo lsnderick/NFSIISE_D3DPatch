@@ -126,6 +126,7 @@ static HRESULT open_mode(HWND window, DWORD w, DWORD h, DWORD lw, DWORD lh)
     D3DVIEWPORT2 vp = {sizeof(vp), 0, 0, w, h, -1, 1, 2, 2, 0, 1};
     TRY("Set viewport", IDirect3DViewport2_SetViewport2(r.viewport, &vp));
     TRY("Select viewport", IDirect3DDevice2_SetCurrentViewport(r.device, r.viewport));
+    framebuffer_start();
     texture_formats();
     reset_states();
     state(D3DRENDERSTATE_SHADEMODE, D3DSHADE_GOURAUD);

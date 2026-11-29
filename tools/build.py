@@ -21,6 +21,14 @@ def main():
     parser.add_argument("--zig", default="zig")
     args = parser.parse_args()
     BUILD.mkdir(exist_ok=True)
+    # The retail menu has fourteen gamma settings. Store source-ramp indices
+    # in the image so a Pentium never computes a power while moving the slider.
+    rows = []
+    for tenth in range(10, 24):
+        row = [round(255 * (i / 255) ** (10 / tenth)) for i in range(256)]
+        rows.append("    {" + ",".join(map(str, row)) + "}")
+    (BUILD / "gamma_steps.h").write_text(
+        "static const BYTE gammaSteps[14][256] = {\n" + ",\n".join(rows) + "\n};\n")
     objects = []
     for src in sorted((ROOT / "src").glob("*.c")):
         obj = BUILD / (src.stem + ".obj")

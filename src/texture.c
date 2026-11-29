@@ -46,7 +46,9 @@ static void drop_gpu(Texture *t)
 }
 int API engineResetTextures(void)
 {
-    flush();
+    /* A race-to-menu transition can retire every race texture at once.
+       Finish the scene that used their D3D5 handles before releasing them. */
+    end_scene();
     if (selected) state(D3DRENDERSTATE_TEXTUREHANDLE,0);
     selected=NULL;
     while (textures) {

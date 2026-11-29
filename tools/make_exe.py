@@ -145,8 +145,38 @@ def bind_engine(game, out, symbols, relocs):
             pointer(0x4d8c84+4*i,old,symbols["_engine"+name])
     for i,(old,name,argc) in enumerate(GEOMETRY):
         pointer(0x4d8cd8+4*i,old,symbols[f"_engine{name}@{argc}"])
-    for at in (0x426c43,0x426e6f,0x426eea):
+    for at in (0x426c43,0x426eea):
         invoke(at,at+5,"engineState@8")
+
+    # A pause surface can already have been released when the race returns
+    # to the front end. The retail surface destructor requires a live pointer
+    # in EAX. Detach each descriptor before calling it, preserving its order.
+    start=0x426d1e
+    code=bytearray(b"\x89\x15"+struct.pack("<I",0x4d2b30))  # active = EDX (zero)
+    absolutes=[start+2]
+    for slot in (0x4d2b3c,0x4d2b38):
+        here=start+len(code)
+        address=struct.pack("<I",slot)
+        code+=b"\xa1"+address+b"\x89\x15"+address  # load EAX, clear slot
+        absolutes.extend((here+1,here+7))
+        code+=b"\x85\xc0\x74\x05"  # skip the release for an empty slot
+        code+=b"\xe8"+struct.pack("<i",0x481210-(start+len(code)+5))
+    replace(start,0x426d50,bytes(code)+b"\x5a\xc3")
+    relocs.update(va-base for va in absolutes)
+    pointer(0x4b6d81,0x4b69aa,symbols["_engineExceptionFilter@4"])
+
+    # Both the setting keys and the label use the same integer step. The
+    # Watcom keyboard routine takes its direction in EAX and preserves ECX/EDX.
+    gamma=struct.pack("<I",0x4d2b34)
+    start=0x426e30
+    prefix=b"\x51\x52\x50\x68"+gamma
+    replace(start,0x426ea3,prefix+call(start+len(prefix),"engineStepBrightness@8")+b"\x5a\x59\xc3")
+    relocs.add(start+4-base)
+    start=0x40fd6c
+    prefix=b"\xff\x35"+gamma
+    code=prefix+call(start+len(prefix),"engineBrightnessLevel@4")+b"\x50"
+    replace(start,0x40fd8d,code+jump(start+len(code),0x40fd8d))
+    relocs.add(start+2-base)
 
     # Blend factors are known for each material branch at build time. The
     # last two groups used the dispatch index as a factor: at index 12 the

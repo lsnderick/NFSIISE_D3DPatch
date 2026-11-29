@@ -57,3 +57,17 @@ void diag(const char *operation, HRESULT result)
         CloseHandle(file);
     }
 }
+
+LONG WINAPI engineExceptionFilter(EXCEPTION_POINTERS *fault)
+{
+    BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+    if (fault && fault->ExceptionRecord) {
+        EXCEPTION_RECORD *record = fault->ExceptionRecord;
+        diag("Unhandled exception", record->ExceptionCode);
+        diag("Fault address", (DWORD)(UINT_PTR)record->ExceptionAddress);
+        diag("Executable base", (DWORD)(UINT_PTR)base);
+    }
+    /* Preserve the retail Watcom runtime's exception disposition. */
+    LPTOP_LEVEL_EXCEPTION_FILTER retail = (LPTOP_LEVEL_EXCEPTION_FILTER)(base + 0xb69aa);
+    return retail(fault);
+}

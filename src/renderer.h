@@ -29,7 +29,7 @@ typedef struct {
     DWORD width, height, logicalWidth, logicalHeight;
     float scaleX, scaleY, uvScaleX, uvScaleY, nativeU, nativeV;
     RECT clip;
-    BOOL inScene, textured, usingFront;
+    BOOL inScene, textured, usingFront, noIndexed;
     int depthMode, bias, fogMode;
     DWORD key, clearColor, clearDepth, buffer;
 } Renderer;
@@ -44,6 +44,7 @@ void texture_bind(void);
 void texture_formats(void);
 void texture_cleanup(void);
 void texture_lost(void);
+void framebuffer_start(void);
 void framebuffer_cleanup(void);
 void diag(const char *operation, HRESULT result);
 void *memcpy(void *, const void *, size_t);

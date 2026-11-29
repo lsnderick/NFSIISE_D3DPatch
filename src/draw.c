@@ -3,16 +3,22 @@
 #define BATCH_SIZE 192
 #define SNAP 786432.0f
 static D3DTLVERTEX batch[BATCH_SIZE];
-static unsigned count;
+static unsigned count, indexCount;
+static WORD indices[3*BATCH_SIZE];
 static unsigned batchEpoch=1;
 static D3DPRIMITIVETYPE topology;
 static BYTE fogTable[65];
 static DWORD fogColor;
 static BOOL vertexFog;
-static WORD oldGamma[3][256];
+typedef union { DDGAMMARAMP dd; WORD channel[3][256]; } GammaRamp;
+static GammaRamp oldGamma;
+static IDirectDrawGammaControl *displayGamma;
 typedef BOOL (WINAPI *GammaCall)(HDC, void *);
 static GammaCall setGamma;
-static BOOL gammaSaved;
+static GammaCall getGamma;
+static BOOL gammaResolved, gammaSaved, gammaChanged;
+static int appliedStep = -1;
+#include "../build/gamma_steps.h"
 
 void flush(void)
 {
@@ -22,9 +28,27 @@ void flush(void)
         h = IDirect3DDevice2_BeginScene(r.device);
         r.inScene = SUCCEEDED(h);
     }
-    if (SUCCEEDED(h)) h = IDirect3DDevice2_DrawPrimitive(r.device, topology, D3DVT_TLVERTEX,
-                              batch, count, D3DDP_DONOTCLIP | D3DDP_DONOTUPDATEEXTENTS | D3DDP_WAIT);
-    if (FAILED(h) && h != DDERR_SURFACELOST) diag("DrawPrimitive / BeginScene", h);
+    DWORD flags=D3DDP_DONOTCLIP | D3DDP_DONOTUPDATEEXTENTS | D3DDP_WAIT;
+    if (SUCCEEDED(h) && indexCount) {
+        h=IDirect3DDevice2_DrawIndexedPrimitive(r.device,topology,D3DVT_TLVERTEX,
+                                                batch,count,indices,indexCount,flags);
+        if (FAILED(h) && h!=DDERR_SURFACELOST) {
+            /* Some early drivers reject indexed TL batches. Replay the same
+               triangles and use the ordinary batch for this device thereafter. */
+            D3DTLVERTEX expanded[24];
+            for (unsigned i=0; i<indexCount; i+=24) {
+                unsigned n=indexCount-i;
+                if (n>24) n=24;
+                for (unsigned j=0;j<n;++j) expanded[j]=batch[indices[i+j]];
+                h=IDirect3DDevice2_DrawPrimitive(r.device,topology,D3DVT_TLVERTEX,expanded,n,flags);
+                if (FAILED(h)) break;
+            }
+            if (SUCCEEDED(h)) r.noIndexed=TRUE;
+        }
+    } else if (SUCCEEDED(h))
+        h=IDirect3DDevice2_DrawPrimitive(r.device,topology,D3DVT_TLVERTEX,batch,count,flags);
+    if (FAILED(h) && h!=DDERR_SURFACELOST) diag("Geometry submission",h);
+    indexCount=0;
     count = 0;
     if (!++batchEpoch) ++batchEpoch;
 }
@@ -144,7 +168,9 @@ static void prepare_vertex(D3DTLVERTEX *out, const Corner *c)
 static void reserve(D3DPRIMITIVETYPE type, unsigned n)
 {
     if (textureDirty) texture_bind();
-    if (topology!=type || count+n>BATCH_SIZE) flush();
+    if (topology!=type || count+n>BATCH_SIZE || indexCount+n>3*BATCH_SIZE) flush();
+    if (indexCount)
+        for (unsigned i=0;i<n;++i) indices[indexCount++]=(WORD)(count+i);
     topology=type;
 }
 
@@ -287,13 +313,44 @@ void API engineTriangleList(int n, const EngineVertex *base, const DWORD *idx)
     for (int i=0;i<n;i++,idx+=3) engineTriangle(base+idx[0],base+idx[1],base+idx[2]);
 }
 
+static WORD shared_index(Corner *c)
+{
+    if (c->epoch!=batchEpoch) {
+        c->epoch=batchEpoch;
+        c->index=count++;
+        prepare_vertex(&batch[c->index],c);
+    }
+    return (WORD)c->index;
+}
+
+static void shared_triangle(Corner *a, Corner *b, Corner *c)
+{
+    if (a->outside || b->outside || c->outside || r.noIndexed) {
+        triangle(a,b,c);
+        return;
+    }
+    if (textureDirty) texture_bind();
+    if (topology!=D3DPT_TRIANGLELIST || count+3>BATCH_SIZE || indexCount+3>3*BATCH_SIZE)
+        flush();
+    if (r.noIndexed) { triangle(a,b,c); return; }
+    topology=D3DPT_TRIANGLELIST;
+    /* Keep preceding ordinary triangles in the same draw and in order. */
+    if (!indexCount)
+        for (unsigned i=0;i<count;++i) indices[indexCount++]=(WORD)i;
+    indices[indexCount++]=shared_index(a);
+    indices[indexCount++]=shared_index(b);
+    indices[indexCount++]=shared_index(c);
+}
+
 static void strip(unsigned n, const EngineVertex *base, const DWORD *idx)
 {
     Corner corners[3]={corner(base+idx[0]),corner(base+idx[1])};
     Corner *a=corners,*b=corners+1,*c=corners+2;
     for (unsigned i=0;i<n;i++) {
         *c=corner(base+idx[i+2]);
-        if (i&1) triangle(a,c,b); else triangle(a,b,c);
+        Corner *second=(i&1)?c:b, *third=(i&1)?b:c;
+        if (n>=6 && !r.noIndexed) shared_triangle(a,second,third);
+        else triangle(a,second,third);
         Corner *old=a; a=b; b=c; c=old;
     }
 }
@@ -316,7 +373,8 @@ void API engineTriangleFan(int n, const EngineVertex *base, const DWORD *idx)
     for (int i=0;i<n;i++) {
         unsigned prev=(unsigned)i&1,next=1-prev;
         pair[next]=corner(base+idx[i+2]);
-        triangle(&first,&pair[prev],&pair[next]);
+        if (n>=6 && !r.noIndexed) shared_triangle(&first,&pair[prev],&pair[next]);
+        else triangle(&first,&pair[prev],&pair[next]);
     }
 }
 
@@ -525,34 +583,81 @@ void API effectFogCurve(BYTE *table,float density)
 
 void restore_gamma(void)
 {
-    if (!gammaSaved) return;
-    HDC dc=GetDC(NULL);
-    if (dc) { setGamma(dc,oldGamma); ReleaseDC(NULL,dc); }
-    gammaSaved=FALSE;
+    if (gammaChanged) {
+        if (displayGamma) IDirectDrawGammaControl_SetGammaRamp(displayGamma,0,&oldGamma.dd);
+        else {
+            HDC dc=GetDC(NULL);
+            if (dc) { setGamma(dc,&oldGamma); ReleaseDC(NULL,dc); }
+        }
+    }
+    DROP(displayGamma);
+    gammaSaved=gammaChanged=FALSE;
+    gammaResolved=FALSE;
+    appliedStep=-1;
+}
+
+int API engineBrightnessLevel(float gamma)
+{
+    if (!(gamma>1.0f)) return 1;
+    if (gamma>=2.3f) return 14;
+    return 1+(int)((gamma-1.0f)*10.0f+0.5f);
+}
+
+int API engineStepBrightness(float *gamma, BOOL decrease)
+{
+    int step=engineBrightnessLevel(*gamma)-1+(decrease?-1:1);
+    if (step<0) step=13;
+    if (step>13) step=0;
+    *gamma=(10+step)/10.0f;
+    set_gamma(*gamma);
+    return 1;
 }
 
 void set_gamma(float gamma)
 {
-    if (!r.front || gamma<=0 || gamma>8) return;
-    HMODULE gdi=GetModuleHandleA("GDI32.DLL");
-    GammaCall read=(GammaCall)GetProcAddress(gdi,"GetDeviceGammaRamp");
-    setGamma=(GammaCall)GetProcAddress(gdi,"SetDeviceGammaRamp");
-    if (!read || !setGamma) return;
-    HDC dc=GetDC(NULL);
-    if (!dc) return;
-    if (!gammaSaved) gammaSaved=read(dc,oldGamma);
-    if (gammaSaved) {
-        WORD ramp[3][256];
-        for (int i=0; i<256; ++i) {
-            float x = i/255.0f, power = 0;
-            if (i) {
-                __asm__("fld1; flds %1; fyl2x; fstps %0" : "=m"(power) : "m"(x) : "st","st(1)");
-                power=pow2f_x87(power/gamma);
-            }
-            int idx=byte_value(255*power);
-            for (int c=0;c<3;++c) ramp[c][i]=oldGamma[c][idx];
+    if (!r.front || !(gamma>=1.0f && gamma<=2.301f)) return;
+    /* Retail brightness is 1.0 through 2.3 in tenths. The game stores a
+       float and can submit the same value repeatedly during menu redraws. */
+    int step=engineBrightnessLevel(gamma)-1;
+    if (step==appliedStep || (!step && !gammaChanged)) return;
+    if (!gammaResolved) {
+        HRESULT hr=IDirectDrawSurface_QueryInterface(r.front,&IID_IDirectDrawGammaControl,
+                                                    (void **)&displayGamma);
+        if (SUCCEEDED(hr)) {
+            gammaSaved=SUCCEEDED(IDirectDrawGammaControl_GetGammaRamp(displayGamma,0,&oldGamma.dd));
+            if (!gammaSaved) DROP(displayGamma);
         }
-        setGamma(dc,ramp);
+        HMODULE gdi=GetModuleHandleA("GDI32.DLL");
+        if (gdi) {
+            getGamma=(GammaCall)GetProcAddress(gdi,"GetDeviceGammaRamp");
+            setGamma=(GammaCall)GetProcAddress(gdi,"SetDeviceGammaRamp");
+        }
+        gammaResolved=TRUE;
     }
-    ReleaseDC(NULL,dc);
+    if (!displayGamma && (!getGamma || !setGamma)) return;
+    HDC dc=NULL;
+    if (!gammaSaved) {
+        dc=GetDC(NULL);
+        if (!dc) return;
+        gammaSaved=getGamma(dc,&oldGamma);
+    }
+    if (gammaSaved) {
+        GammaRamp ramp;
+        for (unsigned c=0;c<3;++c)
+            for (unsigned i=0;i<256;++i) ramp.channel[c][i]=oldGamma.channel[c][gammaSteps[step][i]];
+        BOOL applied=displayGamma &&
+                     SUCCEEDED(IDirectDrawGammaControl_SetGammaRamp(displayGamma,0,&ramp.dd));
+        if (!applied && setGamma) {
+            if (!dc) dc=GetDC(NULL);
+            if (dc && setGamma(dc,&ramp)) {
+                DROP(displayGamma);
+                applied=TRUE;
+            }
+        }
+        if (applied) {
+            appliedStep=step;
+            gammaChanged=step!=0;
+        }
+    }
+    if (dc) ReleaseDC(NULL,dc);
 }

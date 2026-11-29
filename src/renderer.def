@@ -1,5 +1,6 @@
 LIBRARY NFS2D3D
 EXPORTS
+    "_engineExceptionFilter@4"="_engineExceptionFilter@4"
     "_engineProbe@0"="_engineProbe@0"
     "_engineInit@0"="_engineInit@0"
     "_engineShutdown@0"="_engineShutdown@0"
@@ -44,3 +45,5 @@ EXPORTS
     "_enginePoint@4"="_enginePoint@4"
     "_engineIndexedPoints@12"="_engineIndexedPoints@12"
     "_enginePoints@8"="_enginePoints@8"
+    "_engineBrightnessLevel@4"="_engineBrightnessLevel@4"
+    "_engineStepBrightness@8"="_engineStepBrightness@8"

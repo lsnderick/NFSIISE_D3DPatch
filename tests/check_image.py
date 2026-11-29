@@ -51,7 +51,9 @@ def check(original, linked, renderer):
     relocations = [entry.rva for block in game.DIRECTORY_ENTRY_BASERELOC
                    for entry in block.entries if entry.type == 3]
     calls = {
-        "engineState@8": (0x26c43, 0x26e6f, 0x26eea),
+        "engineState@8": (0x26c43, 0x26eea),
+        "engineStepBrightness@8": (0x26e38,),
+        "engineBrightnessLevel@4": (0xfd72,),
         "effectWrap@0": (0x295cb, 0x29aa9),
         "effectClamp@0": (0x295e2, 0x29ac6),
         "effectKeyEnabled@4": (0x28bb5, 0x2e84c),
@@ -68,6 +70,15 @@ def check(original, linked, renderer):
         records = struct.unpack_from("<35I", image, 0xd8c80)
         assert records[0] == address + 0x9d140
         assert records[1:] == tuple(address + exports["_engine" + n] if n else 0 for n in names)
+        assert struct.unpack_from("<I", image, 0xb6d81)[0] == address + exports["_engineExceptionFilter@4"]
+        # Both pause descriptors must be detached before their retail destructor
+        # runs. Each conditional branch skips exactly one call for a null slot.
+        pos = 0x26d24
+        for slot in (0xd2b3c, 0xd2b38):
+            pointer = struct.pack("<I", address + slot)
+            assert image[pos:pos+15] == b"\xa1"+pointer+b"\x89\x15"+pointer+b"\x85\xc0\x74\x05"
+            assert relative_target(image, pos+15) == 0x81210
+            pos += 20
         for start, stop in retired:
             assert image[start:stop] == b"\xcc" * (stop-start)
         for pos in relocations:

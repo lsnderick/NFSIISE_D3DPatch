@@ -4,6 +4,7 @@ static struct {
     IDirectDrawSurface *surface;
     DDSURFACEDESC d;
     WORD *shadow, *before;
+    WORD *xEdges, *yEdges;
     BOOL direct;
     GameLock descriptor;
 } lock;
@@ -23,6 +24,17 @@ static int boundary(DWORD pos, DWORD physical, DWORD logical)
     return (pos*physical + logical-1)/logical;
 }
 
+void framebuffer_start(void)
+{
+    if (r.width==r.logicalWidth && r.height==r.logicalHeight) return;
+    size_t n=r.logicalWidth+1;
+    lock.xEdges=alloc_bytes((n+r.logicalHeight+1)*sizeof(WORD));
+    if (!lock.xEdges) return;
+    lock.yEdges=lock.xEdges+n;
+    for (DWORD x=0;x<=r.logicalWidth;++x) lock.xEdges[x]=boundary(x,r.width,r.logicalWidth);
+    for (DWORD y=0;y<=r.logicalHeight;++y) lock.yEdges[y]=boundary(y,r.height,r.logicalHeight);
+}
+
 static void region(BOOL write, WORD *pixels, int stride, DWORD x, DWORD y, DWORD w, DWORD h,
                    const WORD *before)
 {
@@ -32,19 +44,28 @@ static void region(BOOL write, WORD *pixels, int stride, DWORD x, DWORD y, DWORD
         WORD *line=(WORD *)((BYTE *)pixels+row*stride);
         const WORD *original=before?before+row*w:NULL;
         if (original && !memcmp(original,line,w*2)) continue;
-        int top=boundary(y+row,r.height,r.logicalHeight);
-        int bottom=boundary(y+row+1,r.height,r.logicalHeight);
-        WORD *dst=(WORD *)(origin+top*lock.d.lPitch);
-        if (native) {
-            if (write) memcpy(dst+x,line,w*2);
-            else memcpy(line,dst+x,w*2);
+        if (r.width==r.logicalWidth && r.height==r.logicalHeight) {
+            WORD *dst=(WORD *)(origin+(y+row)*lock.d.lPitch);
+            dst+=x;
+            if (native) {
+                if (write) memcpy(dst,line,w*2);
+                else memcpy(line,dst,w*2);
+            } else if (write) {
+                for (DWORD col=0;col<w;++col)
+                    if (!original || original[col]!=line[col]) dst[col]=from565(line[col]);
+            } else {
+                for (DWORD col=0;col<w;++col) line[col]=to565(dst[col]);
+            }
             continue;
         }
+        int top=lock.yEdges?lock.yEdges[y+row]:boundary(y+row,r.height,r.logicalHeight);
+        int bottom=lock.yEdges?lock.yEdges[y+row+1]:boundary(y+row+1,r.height,r.logicalHeight);
+        WORD *dst=(WORD *)(origin+top*lock.d.lPitch);
         for (DWORD col=0;col<w;++col) {
-            int left=boundary(x+col,r.width,r.logicalWidth);
+            int left=lock.xEdges?lock.xEdges[x+col]:boundary(x+col,r.width,r.logicalWidth);
             if (!write) { line[col]=to565(dst[left]); continue; }
             if (original && original[col]==line[col]) continue;
-            int right=boundary(x+col+1,r.width,r.logicalWidth);
+            int right=lock.xEdges?lock.xEdges[x+col+1]:boundary(x+col+1,r.width,r.logicalWidth);
             WORD color=from565(line[col]);
             for (int py=top;py<bottom;++py) {
                 WORD *target=(WORD *)(origin+py*lock.d.lPitch);
@@ -75,6 +96,7 @@ static BOOL unlock_surface(void)
 void framebuffer_cleanup(void)
 {
     if (lock.surface) unlock_surface();
+    free_bytes(lock.xEdges);
     free_bytes(lock.shadow);
     free_bytes(lock.before);
     memset(&lock,0,sizeof(lock));
