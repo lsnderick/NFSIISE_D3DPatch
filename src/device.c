@@ -270,13 +270,24 @@ int API engineShutdown(void)
     return 1;
 }
 
+/* The retail exit loop keeps its callback-table offset in EDX across calls. */
+static int API __attribute__((naked)) shutdown_at_exit(void)
+{
+    __asm__("pushl %ecx\n\t"
+            "pushl %edx\n\t"
+            "calll _engineShutdown@0\n\t"
+            "popl %edx\n\t"
+            "popl %ecx\n\t"
+            "retl");
+}
+
 int API engineInit(void)
 {
     /* NFS II's exit-handler registry takes its callback in EAX (Watcom). */
     typedef int (__attribute__((regparm(1))) *RegisterExit)(int (API *)(void));
     BYTE *base=retail_image();
     if (!base) return 0;
-    ((RegisterExit)(base+0xa953f))(engineShutdown);
+    ((RegisterExit)(base+0xa953f))(shutdown_at_exit);
     return 1;
 }
 
