@@ -13,9 +13,6 @@
 #define TMU_BYTES (2u * 1024u * 1024u)
 
 typedef struct {
-    float x, y, unusedZ, r, g, b, ooz, a, oow, sow, tow;
-} GameVertex;
-typedef struct {
     int smallLod, largeLod, aspect, format;
     const void *data;
 } TexInfo;
@@ -35,7 +32,7 @@ typedef struct {
     D3DDEVICEDESC caps;
     DDPIXELFORMAT screen;
     DWORD width, height, logicalWidth, logicalHeight;
-    float scaleX, scaleY, uvScaleX, uvScaleY;
+    float scaleX, scaleY, uvScaleX, uvScaleY, nativeU, nativeV;
     RECT clip;
     BOOL inScene, textured, usingFront;
     int depthMode, bias, fogMode;

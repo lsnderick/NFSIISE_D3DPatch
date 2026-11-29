@@ -28,7 +28,7 @@ static BYTE *retail_image(void)
 {
     BYTE *base=(BYTE *)GetModuleHandleA(NULL);
     IMAGE_NT_HEADERS32 *nt=(void *)(base+((IMAGE_DOS_HEADER *)base)->e_lfanew);
-    if (nt->FileHeader.TimeDateStamp==0x342709e1 && nt->OptionalHeader.SizeOfImage==0x1c7000)
+    if (nt->FileHeader.TimeDateStamp==0x342709e1 && nt->OptionalHeader.AddressOfEntryPoint==0x9aa10)
         return base;
     return NULL;
 }
@@ -81,6 +81,7 @@ static HRESULT open_mode(HWND window, DWORD w, DWORD h, DWORD lw, DWORD lh)
     r.scaleX = (float)w / lw;
     r.scaleY = (float)h / lh;
     r.uvScaleX = r.uvScaleY = 1.0f / 256.0f;
+    r.nativeU = r.nativeV = 255.0f / 256.0f;
     TRY("DirectDraw cooperative level", direct_draw());
     previous.dwSize = sizeof(previous);
     TRY("GetDisplayMode", IDirectDraw2_GetDisplayMode(r.dd, &previous));

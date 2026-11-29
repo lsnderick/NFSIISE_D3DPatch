@@ -4,6 +4,7 @@
 #define SNAP 786432.0f
 static D3DTLVERTEX batch[BATCH_SIZE];
 static unsigned count;
+static unsigned batchEpoch=1;
 static D3DPRIMITIVETYPE topology;
 static BYTE fogTable[65];
 static DWORD fogColor;
@@ -25,6 +26,7 @@ void flush(void)
                               batch, count, D3DDP_DONOTCLIP | D3DDP_DONOTUPDATEEXTENTS | D3DDP_WAIT);
     if (FAILED(h) && h != DDERR_SURFACELOST) diag("DrawPrimitive / BeginScene", h);
     count = 0;
+    if (!++batchEpoch) ++batchEpoch;
 }
 
 void end_scene(void)
@@ -49,9 +51,8 @@ static unsigned byte_value(float f)
     return (unsigned)n <= 255u ? (unsigned)n : n < 0 ? 0u : 255u;
 }
 
-static unsigned fog_amount(unsigned q, float alpha)
+static unsigned fog_amount(unsigned q)
 {
-    if (r.fogMode == 1) return byte_value(alpha);
     if (q <= 0x37800000) return fogTable[63]; /* 2^-16 */
     if (q >= 0x3f800000) return fogTable[0];
     unsigned distance = 0x3f800000u - q;
@@ -59,122 +60,326 @@ static unsigned fog_amount(unsigned q, float alpha)
     return (fogTable[i] * (256-frac) + fogTable[i+1] * frac) >> 8;
 }
 
-static void convert(D3DTLVERTEX *out, const GameVertex *v)
+/* Geometry callbacks receive the game's screen-space vertices before the
+   former hardware frontend expanded colors and premultiplied coordinates. */
+typedef struct {
+    float x, y, z, q;
+    DWORD color, reserved;
+    float u, v;
+} EngineVertex;
+_Static_assert(sizeof(EngineVertex)==32, "retail vertex stride");
+
+typedef union { float f; int32_t bits; } ScreenCoord;
+static int32_t clipBounds[4];
+
+typedef struct {
+    const EngineVertex *v;
+    ScreenCoord x, y;           /* snapped, biased coordinates */
+    unsigned outside, epoch, index;
+} Corner;
+
+/* The retail x87 store rounds a biased position onto the subpixel grid.
+   The four biased viewport bounds are positive IEEE floats. A signed
+   integer comparison against each bound gives the same ordering for
+   finite coordinates, including positions far off the left/top edges. */
+static unsigned outcode(ScreenCoord x, ScreenCoord y)
 {
-    float q = v->oow;
-    union { float f; unsigned u; } bits = {q > 0 ? q : 0};
-    out->sx = (v->x - SNAP) * r.scaleX - 0.5f;
-    out->sy = (v->y - SNAP) * r.scaleY - 0.5f;
-    float z = v->ooz * (1.0f/65535.0f);
-    if (r.depthMode == 2) {
-        unsigned b = bits.u;
-        if (b > 0x3f800000) b = 0x3f800000;
-        if (b < 0x37800000) b = 0x37800000;
-        z = (float)(0x3f800000u-b) * (1.0f/134217728.0f);
-    }
-    z += r.bias * (1.0f/65535.0f);
-    out->sz = z < 0 ? 0 : z > 1 ? 1 : z;
-    out->rhw = q > 0 ? q : 1.0f;
-    out->tu = out->tv = 0;
-    if (r.textured && q > 0) {
-        float w = 1.0f/q;
-        out->tu = v->sow * w * r.uvScaleX;
-        out->tv = v->tow * w * r.uvScaleY;
-    }
-    unsigned red = byte_value(v->r), green = byte_value(v->g), blue = byte_value(v->b);
-    unsigned f = r.fogMode ? fog_amount(bits.u, v->a) : 0;
+    return (x.bits<clipBounds[0]) | ((x.bits>clipBounds[1])<<1) |
+           ((y.bits<clipBounds[2])<<2) | ((y.bits>clipBounds[3])<<3);
+}
+
+static Corner corner(const EngineVertex *v)
+{
+    ScreenCoord x={.f=v->x+SNAP}, y={.f=v->y+SNAP};
+    Corner c={v,x,y,outcode(x,y),0,0};
+    return c;
+}
+
+static unsigned q_bits(float q)
+{
+    union { float f; unsigned u; } bits={q>0?q:0};
+    return bits.u;
+}
+
+static float vertex_depth(float z, unsigned bits)
+{
+    if (r.depthMode==2) {
+        if (bits>0x3f800000) bits=0x3f800000;
+        if (bits<0x37800000) bits=0x37800000;
+        z=(float)(0x3f800000u-bits)*(1.0f/134217728.0f);
+    } else z *= 1.0f/65535.0f;
+    z += r.bias*(1.0f/65535.0f);
+    return z<0?0:z>1?1:z;
+}
+
+static void vertex_colors(D3DTLVERTEX *out, DWORD color, unsigned bits)
+{
+    unsigned f=r.fogMode==1 ? color>>24 : r.fogMode ? fog_amount(bits) : 0;
+    out->specular=(255u-f)<<24;
     if (f && !vertexFog) {
-        red = (red*(255-f) + ((fogColor >> 16)&255)*f + 127)/255;
-        green = (green*(255-f) + ((fogColor >> 8)&255)*f + 127)/255;
-        blue = (blue*(255-f) + (fogColor&255)*f + 127)/255;
+        unsigned red=(((color>>16)&255)*(255-f)+((fogColor>>16)&255)*f+127)/255;
+        unsigned green=(((color>>8)&255)*(255-f)+((fogColor>>8)&255)*f+127)/255;
+        unsigned blue=((color&255)*(255-f)+(fogColor&255)*f+127)/255;
+        color=(color&0xff000000)|(red<<16)|(green<<8)|blue;
     }
-    out->color = (byte_value(v->a)<<24) | (red<<16) | (green<<8) | blue;
-    out->specular = (255u - f) << 24;
+    out->color=color;
 }
 
-static int flags(const GameVertex *v)
+static void prepare_vertex(D3DTLVERTEX *out, const Corner *c)
 {
-    float x = v->x - SNAP, y = v->y - SNAP;
-    return (x < r.clip.left) | ((x > r.clip.right)<<1) |
-           ((y < r.clip.top)<<2) | ((y > r.clip.bottom)<<3);
-}
-
-static GameVertex crossing(const GameVertex *a, const GameVertex *b, unsigned edge)
-{
-    float ax = a->x - SNAP, ay = a->y - SNAP;
-    float bound[] = {r.clip.left, r.clip.right, r.clip.top, r.clip.bottom};
-    float t = edge < 2 ? (bound[edge]-ax)/(b->x-a->x) : (bound[edge]-ay)/(b->y-a->y);
-#define LERP(field) a->field + t*(b->field-a->field)
-    GameVertex o = {LERP(x), LERP(y), 0, LERP(r), LERP(g), LERP(b), LERP(ooz),
-                    LERP(a), LERP(oow), LERP(sow), LERP(tow)};
-#undef LERP
-    if (edge < 2) o.x = SNAP + bound[edge]; else o.y = SNAP + bound[edge];
-    return o;
+    const EngineVertex *v=c->v;
+    unsigned bits=q_bits(v->q);
+    out->sx=(c->x.f-SNAP)*r.scaleX-0.5f;
+    out->sy=(c->y.f-SNAP)*r.scaleY-0.5f;
+    out->sz=vertex_depth(v->z*65536.0f,bits);
+    out->rhw=v->q>0?v->q:1.0f;
+    out->tu=out->tv=0;
+    if (r.textured && v->q>0) {
+        out->tu=v->u*r.nativeU;
+        out->tv=v->v*r.nativeV;
+    }
+    vertex_colors(out,v->color,bits);
 }
 
 static void reserve(D3DPRIMITIVETYPE type, unsigned n)
 {
     if (textureDirty) texture_bind();
-    if (topology != type || count+n > BATCH_SIZE) flush();
-    topology = type;
+    if (topology!=type || count+n>BATCH_SIZE) flush();
+    topology=type;
 }
 
-static void tri(const GameVertex *a, const GameVertex *b, const GameVertex *c)
+/* Adjacent primitives in strips, fans and quads can copy shared TL vertices
+   while they are still in the batch. A flush invalidates the saved offsets. */
+static void emit_corner(Corner *c)
 {
-    reserve(D3DPT_TRIANGLELIST, 3);
-    convert(&batch[count++], a);
-    convert(&batch[count++], b);
-    convert(&batch[count++], c);
-}
-
-void API grDrawTriangle(const GameVertex *a, const GameVertex *b, const GameVertex *c)
-{
-    if (!r.device) return;
-    int fa = flags(a), fb = flags(b), fc = flags(c);
-    int outside = fa | fb | fc;
-    if (!outside) { tri(a,b,c); return; }
-    if (fa & fb & fc) return;
-    GameVertex p[2][8];
-    p[0][0]=*a; p[0][1]=*b; p[0][2]=*c;
-    unsigned n=3, src=0;
-    for (unsigned edge=0; edge<4 && n; ++edge) {
-        unsigned bit=1u<<edge;
-        if (!(outside & bit)) continue;
-        unsigned dst=1-src, next=0;
-        GameVertex *last=&p[src][n-1];
-        int lastOut=flags(last)&bit;
-        for (unsigned i=0; i<n; ++i) {
-            GameVertex *cur=&p[src][i];
-            int nowOut=flags(cur)&bit;
-            if (nowOut != lastOut) p[dst][next++] = crossing(last,cur,edge);
-            if (!nowOut) p[dst][next++] = *cur;
-            last=cur; lastOut=nowOut;
-        }
-        src=dst; n=next;
+    if (c->epoch==batchEpoch) batch[count]=batch[c->index];
+    else {
+        prepare_vertex(&batch[count],c);
+        c->index=count;
+        c->epoch=batchEpoch;
     }
-    for (unsigned i=2; i<n; ++i) tri(&p[src][0],&p[src][i-1],&p[src][i]);
+    ++count;
 }
 
-void API grDrawLine(const GameVertex *a, const GameVertex *b)
+typedef struct {
+    float x,y,z,q,uq,vq;
+    float red,green,blue,alpha;
+} ClipVertex;
+
+static ClipVertex clip_vertex(const Corner *c)
+{
+    const EngineVertex *v=c->v;
+    ClipVertex p={c->x.f,c->y.f,v->z*65536.0f,v->q,
+                  v->u*(255.0f*v->q),v->v*(255.0f*v->q),
+                  (float)((v->color>>16)&255),(float)((v->color>>8)&255),
+                  (float)(v->color&255),(float)(v->color>>24)};
+    return p;
+}
+
+static unsigned clip_flags(const ClipVertex *v)
+{
+    return outcode((ScreenCoord){.f=v->x},(ScreenCoord){.f=v->y});
+}
+
+static ClipVertex intersect(const ClipVertex *a, const ClipVertex *b, unsigned edge)
+{
+    const float bounds[]={r.clip.left,r.clip.right,r.clip.top,r.clip.bottom};
+    float bound=bounds[edge];
+    float t=edge<2?(bound-(a->x-SNAP))/(b->x-a->x):(bound-(a->y-SNAP))/(b->y-a->y);
+#define INTERP(member) a->member+t*(b->member-a->member)
+    ClipVertex p={INTERP(x),INTERP(y),INTERP(z),INTERP(q),INTERP(uq),INTERP(vq),
+                  INTERP(red),INTERP(green),INTERP(blue),INTERP(alpha)};
+#undef INTERP
+    if (edge<2) p.x=SNAP+bound; else p.y=SNAP+bound;
+    return p;
+}
+
+static void emit_clipped(const ClipVertex *v)
+{
+    D3DTLVERTEX *out=&batch[count++];
+    unsigned bits=q_bits(v->q);
+    out->sx=(v->x-SNAP)*r.scaleX-0.5f;
+    out->sy=(v->y-SNAP)*r.scaleY-0.5f;
+    out->sz=vertex_depth(v->z,bits);
+    out->rhw=v->q>0?v->q:1.0f;
+    out->tu=out->tv=0;
+    if (r.textured && v->q>0) {
+        float w=1.0f/v->q;
+        out->tu=v->uq*w*r.uvScaleX;
+        out->tv=v->vq*w*r.uvScaleY;
+    }
+    DWORD color=(byte_value(v->alpha)<<24)|(byte_value(v->red)<<16)|
+                (byte_value(v->green)<<8)|byte_value(v->blue);
+    vertex_colors(out,color,bits);
+}
+
+static void clipped_triangle(const Corner *a, const Corner *b, const Corner *c, unsigned edges)
+{
+    ClipVertex poly[2][8];
+    poly[0][0]=clip_vertex(a); poly[0][1]=clip_vertex(b); poly[0][2]=clip_vertex(c);
+    unsigned n=3, src=0;
+    for (unsigned edge=0;edge<4 && n;edge++) {
+        unsigned bit=1u<<edge;
+        if (!(edges&bit)) continue;
+        unsigned dst=1-src,next=0;
+        ClipVertex *last=&poly[src][n-1];
+        unsigned lastOut=clip_flags(last)&bit;
+        for (unsigned i=0;i<n;++i) {
+            ClipVertex *v=&poly[src][i];
+            unsigned out=clip_flags(v)&bit;
+            if (lastOut!=out) poly[dst][next++]=intersect(last,v,edge);
+            if (!out) poly[dst][next++]=*v;
+            last=v; lastOut=out;
+        }
+        n=next; src=dst;
+    }
+    if (n<3) return;
+    reserve(D3DPT_TRIANGLELIST,3*(n-2));
+    unsigned first=count;
+    emit_clipped(&poly[src][0]);
+    emit_clipped(&poly[src][1]);
+    emit_clipped(&poly[src][2]);
+    for (unsigned i=3;i<n;i++) {
+        batch[count]=batch[first];
+        batch[count+1]=batch[count-1];
+        count+=2;
+        emit_clipped(&poly[src][i]);
+    }
+}
+
+static void triangle(Corner *a, Corner *b, Corner *c)
+{
+    unsigned outside=a->outside|b->outside|c->outside;
+    if (!outside) {
+        reserve(D3DPT_TRIANGLELIST,3);
+        emit_corner(a); emit_corner(b); emit_corner(c);
+    } else if (!(a->outside&b->outside&c->outside)) clipped_triangle(a,b,c,outside);
+}
+
+void API engineTriangle(const EngineVertex *a, const EngineVertex *b, const EngineVertex *c)
 {
     if (!r.device) return;
-    GameVertex p=*a, q=*b;
-    for (unsigned edge=0; edge<4; ++edge) {
-        int f=flags(&p), g=flags(&q), bit=1<<edge;
-        if (f & g) return;
-        if (f & bit) p=crossing(&p,&q,edge);
-        else if (g & bit) q=crossing(&q,&p,edge);
+    Corner p=corner(a),q=corner(b),s=corner(c);
+    unsigned outside=p.outside|q.outside|s.outside;
+    if (!outside) {
+        reserve(D3DPT_TRIANGLELIST,3);
+        prepare_vertex(&batch[count++],&p);
+        prepare_vertex(&batch[count++],&q);
+        prepare_vertex(&batch[count++],&s);
+    } else if (!(p.outside&q.outside&s.outside)) clipped_triangle(&p,&q,&s,outside);
+}
+
+void API engineQuad(const EngineVertex *a, const EngineVertex *b,
+                    const EngineVertex *c, const EngineVertex *d)
+{
+    if (!r.device) return;
+    Corner p=corner(a),q=corner(b),s=corner(c),t=corner(d);
+    triangle(&p,&q,&s); triangle(&p,&s,&t);
+}
+
+void API engineQuadList(int n, const EngineVertex *base, const DWORD *idx)
+{
+    for (int i=0;i<n;i++,idx+=4) engineQuad(base+idx[0],base+idx[1],base+idx[2],base+idx[3]);
+}
+
+void API engineTriangleList(int n, const EngineVertex *base, const DWORD *idx)
+{
+    for (int i=0;i<n;i++,idx+=3) engineTriangle(base+idx[0],base+idx[1],base+idx[2]);
+}
+
+static void strip(unsigned n, const EngineVertex *base, const DWORD *idx)
+{
+    Corner corners[3]={corner(base+idx[0]),corner(base+idx[1])};
+    Corner *a=corners,*b=corners+1,*c=corners+2;
+    for (unsigned i=0;i<n;i++) {
+        *c=corner(base+idx[i+2]);
+        if (i&1) triangle(a,c,b); else triangle(a,b,c);
+        Corner *old=a; a=b; b=c; c=old;
+    }
+}
+
+void API engineTriangleStrip(int n, const EngineVertex *base, const DWORD *idx)
+{
+    if (r.device && n>0) strip((unsigned)n,base,idx);
+}
+
+void API engineQuadStrip(int n, const EngineVertex *base, const DWORD *idx)
+{
+    if (r.device && n>0) strip(2u*(unsigned)n,base,idx);
+}
+
+void API engineTriangleFan(int n, const EngineVertex *base, const DWORD *idx)
+{
+    if (!r.device || n<=0) return;
+    Corner first=corner(base+idx[0]),pair[2];
+    pair[0]=corner(base+idx[1]);
+    for (int i=0;i<n;i++) {
+        unsigned prev=(unsigned)i&1,next=1-prev;
+        pair[next]=corner(base+idx[i+2]);
+        triangle(&first,&pair[prev],&pair[next]);
+    }
+}
+
+static void line(Corner *a, Corner *b)
+{
+    if (a->outside&b->outside) return;
+    if (!(a->outside|b->outside)) {
+        reserve(D3DPT_LINELIST,2);
+        emit_corner(a); emit_corner(b);
+        return;
+    }
+    ClipVertex p=clip_vertex(a),q=clip_vertex(b);
+    for (unsigned edge=0;edge<4;edge++) {
+        unsigned f=clip_flags(&p),g=clip_flags(&q),bit=1u<<edge;
+        if (f&g&bit) return;
+        if (f&bit) p=intersect(&p,&q,edge);
+        else if (g&bit) q=intersect(&q,&p,edge);
     }
     reserve(D3DPT_LINELIST,2);
-    convert(&batch[count++],&p);
-    convert(&batch[count++],&q);
+    emit_clipped(&p); emit_clipped(&q);
 }
 
-void API grDrawPoint(const GameVertex *a)
+void API engineLine(const EngineVertex *a, const EngineVertex *b)
 {
-    if (!r.device || flags(a)) return;
+    if (!r.device) return;
+    Corner p=corner(a),q=corner(b);
+    line(&p,&q);
+}
+
+void API engineLineList(int n, const EngineVertex *base, const DWORD *idx)
+{
+    for (int i=0;i<n;i++,idx+=2) engineLine(base+idx[0],base+idx[1]);
+}
+
+void API engineLineStrip(int n, const EngineVertex *base, const DWORD *idx)
+{
+    if (!r.device || n<=0) return;
+    Corner pair[2];
+    pair[0]=corner(base+idx[0]);
+    for (int i=0;i<n;i++) {
+        unsigned prev=(unsigned)i&1,next=1-prev;
+        pair[next]=corner(base+idx[i+1]);
+        line(&pair[prev],&pair[next]);
+    }
+}
+
+void API enginePoint(const EngineVertex *v)
+{
+    if (!r.device) return;
+    Corner p=corner(v);
+    if (p.outside) return;
     reserve(D3DPT_POINTLIST,1);
-    convert(&batch[count++],a);
+    prepare_vertex(&batch[count++],&p);
+}
+
+void API engineIndexedPoints(int n, const EngineVertex *base, const DWORD *idx)
+{
+    for (int i=0;i<n;i++) enginePoint(base+idx[i]);
+}
+
+void API enginePoints(int n, const EngineVertex *base)
+{
+    for (int i=0;i<n;i++) enginePoint(base+i);
 }
 
 void API grClipWindow(DWORD x, DWORD y, DWORD right, DWORD bottom)
@@ -183,6 +388,10 @@ void API grClipWindow(DWORD x, DWORD y, DWORD right, DWORD bottom)
     r.clip.top = y < r.logicalHeight ? y : r.logicalHeight;
     r.clip.right = right < r.logicalWidth ? right : r.logicalWidth;
     r.clip.bottom = bottom < r.logicalHeight ? bottom : r.logicalHeight;
+    clipBounds[0]=((ScreenCoord){.f=SNAP+r.clip.left}).bits;
+    clipBounds[1]=((ScreenCoord){.f=SNAP+r.clip.right}).bits;
+    clipBounds[2]=((ScreenCoord){.f=SNAP+r.clip.top}).bits;
+    clipBounds[3]=((ScreenCoord){.f=SNAP+r.clip.bottom}).bits;
 }
 
 void API grRenderBuffer(int buffer)

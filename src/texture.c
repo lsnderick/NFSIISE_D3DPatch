@@ -326,6 +326,8 @@ void API grTexSource(int unit,DWORD addr,int both,const TexInfo *info)
     if (!info) return;
     r.uvScaleX=(1u<<(info->aspect>3 && info->aspect<=6?info->aspect-3:0))/256.0f;
     r.uvScaleY=(1u<<(info->aspect>=0 && info->aspect<3?3-info->aspect:0))/256.0f;
+    r.nativeU=255.0f*r.uvScaleX;
+    r.nativeV=255.0f*r.uvScaleY;
 }
 void API grChromakeyValue(DWORD color) { if (color!=r.key) { r.key=color; textureDirty=TRUE; } }
 void API grTexFilterMode(int unit,int min,int mag)

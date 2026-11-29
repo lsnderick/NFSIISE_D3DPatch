@@ -26,7 +26,7 @@ def main():
         obj = BUILD / (src.stem + ".obj")
         subprocess.run([args.zig, "cc", "-target", "x86-windows-gnu", "-march=pentium",
                         "-mno-sse", "-mno-mmx", "-std=c11", "-O2", "-ffreestanding",
-                        "-fno-stack-protector", "-fno-builtin", "-Wall", "-Wextra",
+                        "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-fno-stack-protector", "-fno-builtin", "-Wall", "-Wextra",
                         "-Werror", "-c", str(src), "-o", str(obj)], check=True)
         objects.append(obj)
     libs = []
@@ -39,7 +39,7 @@ def main():
         libs.append(lib)
     subprocess.run([args.zig, "lld-link", "/dll", "/noentry", "/machine:x86", "/osversion:4.0",
                     "/subsystem:windows,4.0", "/timestamp:0", "/nodefaultlib", "/safeseh:no",
-                    "/opt:ref", "/opt:icf", "/out:" + str(BUILD / "NFS2D3D.DLL"),
+                    "/map:" + str(BUILD / "renderer.map"), "/opt:ref", "/opt:icf", "/out:" + str(BUILD / "renderer.pe"),
                     "/def:" + str(ROOT / "src/renderer.def"), *objects, *libs], check=True)
 
 
