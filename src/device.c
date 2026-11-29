@@ -24,13 +24,21 @@ void state(D3DRENDERSTATETYPE which, DWORD value)
     } else diag("SetRenderState", hr);
 }
 
+static BYTE *retail_image(void)
+{
+    BYTE *base=(BYTE *)GetModuleHandleA(NULL);
+    IMAGE_NT_HEADERS32 *nt=(void *)(base+((IMAGE_DOS_HEADER *)base)->e_lfanew);
+    if (nt->FileHeader.TimeDateStamp==0x342709e1 && nt->OptionalHeader.SizeOfImage==0x1c7000)
+        return base;
+    return NULL;
+}
+
 static HRESULT direct_draw(void)
 {
     /* The game can reserve exclusive mode on its window thread. Reuse its
        DirectDraw2 reference while it owns the cooperative level. */
-    BYTE *base = (BYTE *)GetModuleHandleA(NULL);
-    IMAGE_NT_HEADERS32 *nt = (void *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
-    if (nt->FileHeader.TimeDateStamp == 0x342709e1 && nt->OptionalHeader.SizeOfImage == 0x1c7000) {
+    BYTE *base=retail_image();
+    if (base) {
         IDirectDraw2 *existing = *(IDirectDraw2 **)(base + 0xd30a0);
         initialCoop = *(DWORD *)(base + 0xd3094);
         if (existing && (initialCoop & DDSCL_EXCLUSIVE)) {
@@ -170,6 +178,9 @@ BOOL API grSstWinOpen(HWND window, int mode, int refresh, int format, int origin
         char message[200];
         wsprintfA(message, "%s failed (0x%08lX).\r\nDirectX 5 or later and a 16-bit Direct3D hardware driver are required.", stage, (DWORD)hr);
         MessageBoxA(window, message, "NFS II SE Direct3D", MB_OK | MB_ICONERROR);
+        /* The retail startup path dereferences its framebuffer after a failed
+           open. The display and cooperative level have already been restored. */
+        if (retail_image()) ExitProcess(1);
         return FALSE;
     }
     return TRUE;
