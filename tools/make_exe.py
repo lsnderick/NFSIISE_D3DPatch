@@ -18,23 +18,44 @@ GEOMETRY = (
     (0x493f3c, "LineList", 12), (0x49408c, "LineStrip", 12),
     (0x494280, "Point", 4), (0x494314, "IndexedPoints", 12), (0x4943cc, "Points", 8),
 )
-# Link-time names of the original state, texture and framebuffer calls.
-# The retail code addresses each slot by an absolute, relocated operand.
-DEVICE_SLOTS = """
-grGlideInit@0 grSstQueryHardware@4 grGlideShutdown@0 grSstSelect@4 grSstWinClose@0
-grSstWinOpen@28 grTexCombineFunction@8 grChromakeyValue@4 grAlphaTestReferenceValue@4
-grTexDownloadTable@12 grRenderBuffer@4 grBufferClear@12 grBufferSwap@4 grSstStatus@0
-grSstIdle@0 grSstIsBusy@0 grClipWindow@16 grColorCombine@20 grAlphaCombine@20
-grAlphaBlendFunction@16 grCullMode@4 grTexFilterMode@12 grDitherMode@4 grChromakeyMode@4
-grAlphaTestFunction@4 grDepthBufferMode@4 grDepthBufferFunction@4 grDepthMask@4
-grFogColorValue@4 grFogMode@4 grFogTable@4 grLfbLock@24 grLfbUnlock@8 grLfbWriteRegion@32
-grLfbReadRegion@28 grDrawTriangle@12 grDrawLine@8 grDrawPoint@4 grGammaCorrectionValue@4
-grDepthBiasLevel@4 grTexMipMapMode@12 grTexCombine@28 grTexCalcMemRequired@16
-grTexDownloadMipMap@16 grTexMinAddress@4 grTexMaxAddress@4 grTexSource@16 grTexClampMode@12
-grGlideGetVersion@4""".split()
-EFFECT_SLOTS = """
-grAlphaBlendFunction@16 grChromakeyMode@4 grChromakeyValue@4 grFogColorValue@4
-guFogGenerateExp@8 grFogTable@4 grFogMode@4 grTexClampMode@12""".split()
+# Game renderer interface preceding the geometry callbacks. The empty slot
+# is reserved by the engine. Addresses identify the supported input image.
+OPERATIONS = (
+    (0x4920a0, 'Probe@0'),
+    (0x492184, 'Init@0'),
+    (0x4921fc, 'Shutdown@0'),
+    (0x492160, 'SelectDisplay@4'),
+    (0x492258, 'Open@12'),
+    (0x4923a4, 'AllocTexture@20'),
+    (0x49249c, 'UpdateTexture@12'),
+    (0x4924f0, 'ResetTextures@0'),
+    (0x4925c0, 'Buffer@4'),
+    (0x4925dc, 'Clear@0'),
+    (0x4925f4, 'Idle@0'),
+    (0x4925f8, 'Flip@0'),
+    (0x0, None),
+    (0x492608, 'Sync@4'),
+    (0x492654, 'Clip@16'),
+    (0x492678, 'State@8'),
+    (0x492528, 'SelectTexture@4'),
+    (0x492960, 'Lock@0'),
+    (0x4929c4, 'Unlock@4'),
+    (0x4929f4, 'Read@20'),
+    (0x492a2c, 'Write@20'),
+)
+# Material effects select four styles through a jump table before drawing and
+# another afterwards. Each row gives the tables, original case boundaries,
+# and the common continuations; all are addresses in the verified retail EXE.
+EFFECT_GROUPS = (
+    (0x429400, (0x4295b9,0x429642,0x42964d,0x42965a), 0x4295c7,
+               (0x4295f6,0x42965a,0x429670), (0x429602,0x429666,0x42967b)),
+    (0x429820, (0x429a99,0x429b8c,0x429b97,0x429ba4), 0x429aa7,
+               (0x429ada,0x429ba4,0x429bba), (0x429ae6,0x429bb0,0x429bc5)),
+    (0x42a0a0, (0x42a15f,0x42a1ae,0x42a1b5,0x42a1bf), 0x42a16d,
+               (0x42a183,0x42a1bf,0x42a1d5), (0x42a18f,0x42a1cb,0x42a1e0)),
+    (0x42adb0, (0x42b17c,0x42b1d6,0x42b1dd,0x42b1e7), 0x42b18a,
+               (0x42b1a6,0x42b1e7,0x42b1fd), (0x42b1b2,0x42b1f3,0x42b208)),
+)
 
 
 def align(value, boundary):
@@ -79,43 +100,91 @@ def bind_engine(game, out, symbols, relocs):
     def offset(va):
         return game.get_offset_from_rva(va-base)
 
-    def retire(start, end, replacement=b""):
-        # Remove relocation operands along with the retired instructions.
-        relocs.difference_update(range(start-base, end-base))
-        out[offset(start):offset(end-1)+1] = replacement.ljust(end-start, b"\xcc")
+    def replace(start, end, code=b"", fill=0xcc):
+        if len(code)>end-start:
+            raise ValueError(f"Replacement too large at {start:x}.")
+        relocs.difference_update(range(start-base,end-base))
+        out[offset(start):offset(end-1)+1]=code.ljust(end-start,bytes([fill]))
 
-    # The input game uses LoadLibrary to probe Glide, then checks the installed
-    # DirectX version. Preserve the latter check and its zeroed output field.
-    retire(0x42e99d, 0x42e9bb, b"\x89\x54\x24\x48\xeb\x18")
-    retire(0x4366e0, 0x4367cd, b"\xc3")       # effects function loader
-    retire(0x491bb0, 0x49206e, b"\xb8\x01\0\0\0\xc3")  # renderer function loader
-    retire(0x492a64, 0x494479)                 # former vertex writers
-    # No code now sets either Glide module handle. The retail shutdown
-    # functions therefore skip FreeLibrary and retain their other cleanup.
-    # Only the retired geometry used the byte-to-float lookup table.
-    retire(0x492189, 0x4921a4, b"\xeb\x19")
-    for i, (old, name, size) in enumerate(GEOMETRY):
-        va = 0x4d8cd8 + i*4
-        if va-base not in relocs or u32(out, offset(va)) != old:
-            raise ValueError("Unexpected geometry dispatch table.")
-        put32(out, offset(va), symbols[f"_engine{name}@{size}"])
+    def pointer(va, old, target):
+        if va-base not in relocs or u32(out,offset(va))!=old:
+            raise ValueError(f"Unexpected game pointer at {va:x}.")
+        put32(out,offset(va),target)
 
-    slots = {0x56c9c0 + 4*i: name for i, name in enumerate(DEVICE_SLOTS)}
-    slots.update({0x508700 + 4*i: name for i, name in enumerate(EFFECT_SLOTS)})
-    linked = set()
-    for rva in sorted(relocs):
-        pos = game.get_offset_from_rva(rva)
-        name = slots.get(u32(out, pos))
-        if name is None:
-            continue
-        if out[pos-2:pos] != b"\xff\x15":
-            raise ValueError(f"Unexpected use of renderer pointer at RVA {rva:x}.")
-        target = symbols["_" + name]
-        out[pos-2:pos+4] = b"\xe8" + struct.pack("<i", target-(base+rva+3)) + b"\x90"
-        relocs.remove(rva)
-        linked.add(name)
-    if linked != set(slots.values()) - {"grDrawTriangle@12", "grDrawLine@8", "grDrawPoint@4"}:
-        raise ValueError("Incomplete renderer call binding.")
+    def call(at, name):
+        return b"\xe8"+struct.pack("<i",symbols["_"+name]-(at+5))
+
+    def jump(at, dest):
+        distance=dest-(at+2)
+        if -128<=distance<=127:
+            return b"\xeb"+struct.pack("b",distance)
+        return b"\xe9"+struct.pack("<i",dest-(at+5))
+
+    def invoke(start,end,name,prefix=b"",resume=None):
+        code=prefix+call(start+len(prefix),name)
+        if resume is not None:
+            code+=jump(start+len(code),resume)
+        replace(start,end,code,0x90)
+
+    # Keep the installed DirectX version check and its output field.
+    replace(0x42e99d,0x42e9bb,b"\x89\x54\x24\x48\xeb\x18")
+    # Remove calls to the effects DLL initializer and destructor.
+    for at in (0x42e6fa,0x42e7a8):
+        replace(at,at+5,b"",0x90)
+    replace(0x4366e0,0x4367fd)
+    replace(0x491bb0,0x494479)
+    # The description is used by the game's common renderer selector.
+    put32(out,offset(0x49d16a),0x44334435)  # 'D3D5'
+    out[offset(0x4cef90):offset(0x4cef90)+12]=b"Direct3D 5\0\0"
+    # These separate tables of symbol names belonged to the retired loaders.
+    for start,end in ((0x4c96e8,0x4c9793),(0x4ce660,0x4cea48)):
+        out[offset(start):offset(end)]=bytes(end-start)
+
+    for i,(old,name) in enumerate(OPERATIONS):
+        if name:
+            pointer(0x4d8c84+4*i,old,symbols["_engine"+name])
+    for i,(old,name,argc) in enumerate(GEOMETRY):
+        pointer(0x4d8cd8+4*i,old,symbols[f"_engine{name}@{argc}"])
+    for at in (0x426c43,0x426e6f,0x426eea):
+        invoke(at,at+5,"engineState@8")
+
+    # Blend factors are known for each material branch at build time. The
+    # last two groups used the dispatch index as a factor: at index 12 the
+    # working renderer ignored it. The same applies to index 8 after a draw.
+    for index,(table,lead,resume,tail,end) in enumerate(EFFECT_GROUPS):
+        invoke(lead[0],resume,"effectAlpha@0")
+        invoke(lead[1],lead[2],"effectAdd@0",resume=resume)
+        invoke(lead[2],lead[3],"effectDarken@0",resume=resume)
+        if index>=2:
+            pointer(table+12,lead[1],resume)
+        invoke(tail[0],end[0],"effectAlpha@0")
+        invoke(tail[1],end[1],"effectAdd@0")
+        pointer(table+16+8,tail[2],end[2])
+        replace(tail[2],end[2])
+
+    # Preserve the two original register assignments interleaved with
+    # texture arguments. ESP in the first assignment was 12 bytes lower.
+    invoke(0x4295c7,0x4295d7,"effectWrap@0",b"\x8b\x5c\x24\x28")
+    invoke(0x429aa7,0x429ab5,"effectWrap@0",b"\x89\xeb")
+    invoke(0x4295e2,0x4295ee,"effectClamp@0")
+    invoke(0x429ac6,0x429ad2,"effectClamp@0")
+    # The race's key color, fog curve and color are game data already in
+    # the native representation. Keep their arguments and call directly.
+    for at,name in ((0x428bb5,"effectKeyEnabled@4"),(0x428bc7,"effectKeyColor@4"),
+                    (0x42e84c,"effectKeyEnabled@4"),(0x42b3f2,"effectFogTable@4"),
+                    (0x42b40c,"effectFogTable@4"),(0x42b441,"effectFogColor@4"),
+                    (0x42b480,"effectFogCurve@8")):
+        invoke(at,at+6,name)
+    replace(0x42b28e,0x42b290,b"",0x90)
+    invoke(0x42b29e,0x42b2a4,"effectFogOn@0")
+
+    # Reject any remaining address reference to a retired hardware routine,
+    # loader slot or old effect function pointer.
+    for rva in relocs:
+        value=u32(out,game.get_offset_from_rva(rva))
+        if (0x491bb0<=value<0x494479 or 0x4366e0<=value<0x4367fd or
+                0x56c9c0<=value<0x56ca84 or 0x508700<=value<0x508720):
+            raise ValueError(f"Unbound hardware reference at RVA {rva:x}.")
 
 
 def convert(data, module):

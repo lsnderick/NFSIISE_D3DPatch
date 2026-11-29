@@ -5,7 +5,7 @@ static struct {
     DDSURFACEDESC d;
     WORD *shadow, *before;
     BOOL direct;
-    DWORD which;
+    GameLock descriptor;
 } lock;
 
 static WORD to565(WORD v)
@@ -63,7 +63,7 @@ static BOOL begin_lock(DWORD which, DWORD flags)
     HRESULT hr=IDirectDrawSurface_Lock(s,NULL,&lock.d,DDLOCK_WAIT|flags,NULL);
     if (FAILED(hr)) { if (hr!=DDERR_SURFACELOST) diag("Framebuffer lock",hr); return FALSE; }
     lock.surface=s;
-    lock.which=which;
+
     return TRUE;
 }
 static BOOL unlock_surface(void)
@@ -80,33 +80,34 @@ void framebuffer_cleanup(void)
     memset(&lock,0,sizeof(lock));
 }
 
-BOOL API grLfbLock(int type,DWORD which,int fmt,int origin,BOOL pipeline,LfbInfo *info)
+GameLock *API engineLock(void)
 {
-    (void)pipeline;
-    if (!info || info->size!=sizeof(*info) || origin!=0 || (fmt!=0 && fmt!=255)) return FALSE;
-    if (!begin_lock(which,0)) return FALSE;
-    lock.direct = r.width==r.logicalWidth && r.height==r.logicalHeight && r.screen.dwGBitMask==0x7e0;
+    if (!begin_lock(r.buffer,0)) return NULL;
+    GameLock *info=&lock.descriptor;
+    lock.direct=r.width==r.logicalWidth && r.height==r.logicalHeight && r.screen.dwGBitMask==0x7e0;
     if (lock.direct) {
         info->pixels=lock.d.lpSurface;
         info->pitch=lock.d.lPitch;
     } else {
         size_t bytes=r.logicalWidth*r.logicalHeight*2;
         if (!lock.shadow) lock.shadow=alloc_bytes(bytes);
-        if ((type&1) && !lock.before) lock.before=alloc_bytes(bytes);
-        if (!lock.shadow || ((type&1) && !lock.before)) { unlock_surface(); return FALSE; }
+        if (!lock.before) lock.before=alloc_bytes(bytes);
+        if (!lock.shadow || !lock.before) { unlock_surface(); return NULL; }
         region(FALSE,lock.shadow,r.logicalWidth*2,0,0,r.logicalWidth,r.logicalHeight,NULL);
-        if (type&1) memcpy(lock.before,lock.shadow,bytes);
+        memcpy(lock.before,lock.shadow,bytes);
         info->pixels=lock.shadow;
         info->pitch=r.logicalWidth*2;
     }
-    info->format=0; info->origin=0;
-    return TRUE;
+    info->format=10; /* RGB565 in the game's framebuffer descriptor. */
+    info->buffer=r.buffer;
+    return info;
 }
 
-BOOL API grLfbUnlock(int type,DWORD which)
+BOOL API engineUnlock(GameLock *info)
 {
-    if (!lock.surface || lock.which!=which) return FALSE;
-    if ((type&1) && !lock.direct)
+    if (!info) return TRUE;
+    if (info!=&lock.descriptor || !lock.surface) return FALSE;
+    if (!lock.direct)
         region(TRUE,lock.shadow,r.logicalWidth*2,0,0,r.logicalWidth,r.logicalHeight,lock.before);
     return unlock_surface();
 }
@@ -118,11 +119,11 @@ static BOOL copy_region(BOOL write,DWORD which,DWORD x,DWORD y,DWORD w,DWORD h,i
     region(write,pixels,stride,x,y,w,h,NULL);
     return unlock_surface();
 }
-BOOL API grLfbReadRegion(DWORD b,DWORD x,DWORD y,DWORD w,DWORD h,int stride,void *p)
+BOOL API engineRead(DWORD x,DWORD y,DWORD w,DWORD h,void *pixels)
 {
-    return copy_region(FALSE,b,x,y,w,h,stride,p);
+    return copy_region(FALSE,r.buffer,x,y,w,h,(int)(2*w),pixels);
 }
-BOOL API grLfbWriteRegion(DWORD b,DWORD x,DWORD y,int fmt,DWORD w,DWORD h,int stride,void *p)
+BOOL API engineWrite(DWORD x,DWORD y,DWORD w,DWORD h,void *pixels)
 {
-    return fmt==0 && copy_region(TRUE,b,x,y,w,h,stride,p);
+    return copy_region(TRUE,r.buffer,x,y,w,h,(int)(2*w),pixels);
 }

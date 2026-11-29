@@ -382,7 +382,7 @@ void API enginePoints(int n, const EngineVertex *base)
     for (int i=0;i<n;i++) enginePoint(base+i);
 }
 
-void API grClipWindow(DWORD x, DWORD y, DWORD right, DWORD bottom)
+void API engineClip(DWORD x, DWORD y, DWORD right, DWORD bottom)
 {
     r.clip.left = x < r.logicalWidth ? x : r.logicalWidth;
     r.clip.top = y < r.logicalHeight ? y : r.logicalHeight;
@@ -394,19 +394,21 @@ void API grClipWindow(DWORD x, DWORD y, DWORD right, DWORD bottom)
     clipBounds[3]=((ScreenCoord){.f=SNAP+r.clip.bottom}).bits;
 }
 
-void API grRenderBuffer(int buffer)
+int API engineBuffer(unsigned buffer)
 {
-    BOOL front = buffer == 0;
-    if (!r.device || front == r.usingFront) return;
+    r.buffer=buffer-1;
+    BOOL front = buffer==1;
+    if (!r.device || front == r.usingFront) return 1;
     end_scene();
     HRESULT h = IDirect3DDevice2_SetRenderTarget(r.device, front ? r.front : r.back, 0);
     if (SUCCEEDED(h)) r.usingFront = front;
     else diag("Select render buffer", h);
+    return 1;
 }
 
-void API grBufferClear(DWORD color, DWORD alpha, DWORD depth)
+void API engineClear(void)
 {
-    (void)alpha;
+    DWORD color=r.clearColor, depth=r.clearDepth;
     if (!r.device) return;
     end_scene();
     RECT rect = {integer(r.clip.left*r.scaleX), integer(r.clip.top*r.scaleY),
@@ -429,58 +431,88 @@ void API grBufferClear(DWORD color, DWORD alpha, DWORD depth)
     if (FAILED(h) && h != DDERR_SURFACELOST) diag("Clear depth",h);
 }
 
-void API grColorCombine(int fn,int factor,int local,int other,int invert)
+static void blend(D3DBLEND src, D3DBLEND dst)
 {
-    (void)factor; (void)local; (void)invert;
-    BOOL tex = fn == 3 && other == 1;
-    if (r.textured != tex) { flush(); r.textured=tex; texture_bind(); }
+    state(D3DRENDERSTATE_SRCBLEND,src);
+    state(D3DRENDERSTATE_DESTBLEND,dst);
+    state(D3DRENDERSTATE_ALPHABLENDENABLE,TRUE);
 }
-void API grAlphaCombine(int fn,int factor,int local,int other,int invert)
-{
-    (void)factor; (void)local; (void)invert;
-    BOOL modAlpha = fn == 3 && other == 1;
-    DWORD caps = r.caps.dpcTriCaps.dwTextureBlendCaps;
-    state(D3DRENDERSTATE_TEXTUREMAPBLEND, modAlpha && (caps & D3DPTBLENDCAPS_MODULATEALPHA)
-                ? D3DTBLEND_MODULATEALPHA : D3DTBLEND_MODULATE);
-}
-void API grAlphaBlendFunction(int src,int dst,int sa,int da)
-{
-    (void)sa; (void)da;
-    static const BYTE blend[] = {D3DBLEND_ZERO,D3DBLEND_SRCALPHA,D3DBLEND_SRCCOLOR,
-        D3DBLEND_DESTALPHA,D3DBLEND_ONE,D3DBLEND_INVSRCALPHA,D3DBLEND_INVSRCCOLOR,D3DBLEND_INVDESTALPHA};
-    if ((unsigned)src>=8 || (unsigned)dst>=8) return;
-    state(D3DRENDERSTATE_SRCBLEND,src==2?D3DBLEND_DESTCOLOR:src==6?D3DBLEND_INVDESTCOLOR:blend[src]);
-    state(D3DRENDERSTATE_DESTBLEND,blend[dst]);
-    state(D3DRENDERSTATE_ALPHABLENDENABLE,src!=4 || dst!=0);
-}
-void API grAlphaTestFunction(int f)
-{
-    state(D3DRENDERSTATE_ALPHAFUNC,1+(f&7));
-    state(D3DRENDERSTATE_ALPHATESTENABLE,f!=7);
-}
-void API grAlphaTestReferenceValue(DWORD a) { state(D3DRENDERSTATE_ALPHAREF,a&255); }
-void API grCullMode(int mode)
-{
-    state(D3DRENDERSTATE_CULLMODE, mode==1?D3DCULL_CCW:mode==2?D3DCULL_CW:D3DCULL_NONE);
-}
-void API grDepthBiasLevel(int bias) { r.bias=(short)bias; }
-void API grDepthBufferMode(int m) { r.depthMode=m; state(D3DRENDERSTATE_ZENABLE,!!m); }
-void API grDepthMask(BOOL on) { state(D3DRENDERSTATE_ZWRITEENABLE,!!on); }
-void API grDepthBufferFunction(int f) { state(D3DRENDERSTATE_ZFUNC,1+(f&7)); }
-void API grDitherMode(int m) { state(D3DRENDERSTATE_DITHERENABLE,!!m); }
-void API grChromakeyMode(int m) { state(D3DRENDERSTATE_COLORKEYENABLE,!!m); }
-void API grFogColorValue(DWORD c) { fogColor=c; state(D3DRENDERSTATE_FOGCOLOR,c & 0xffffff); }
-void API grFogMode(int m)
-{
-    r.fogMode=m&255;
-    vertexFog=!!(r.caps.dpcTriCaps.dwRasterCaps & D3DPRASTERCAPS_FOGVERTEX);
-    state(D3DRENDERSTATE_FOGENABLE,!!r.fogMode && vertexFog);
-}
-void API grFogTable(const BYTE *t) { if (t) { memcpy(fogTable,t,64); fogTable[64]=t[63]; } }
 
-void API guFogGenerateExp(BYTE *table,float density)
+void API effectAlpha(void)  { blend(D3DBLEND_SRCALPHA,D3DBLEND_INVSRCALPHA); }
+void API effectAdd(void)    { blend(D3DBLEND_SRCALPHA,D3DBLEND_ONE); }
+void API effectDarken(void) { blend(D3DBLEND_ZERO,D3DBLEND_INVSRCALPHA); }
+
+void API effectKeyEnabled(BOOL on) { state(D3DRENDERSTATE_COLORKEYENABLE,!!on); }
+void API effectFogColor(DWORD color)
 {
-    /* Glide normalizes the exponential curve at the final table entry. */
+    fogColor=color;
+    state(D3DRENDERSTATE_FOGCOLOR,color & 0xffffff);
+}
+
+static void fog_enable(BOOL enabled)
+{
+    r.fogMode=enabled?2:0;
+    vertexFog=!!(r.caps.dpcTriCaps.dwRasterCaps & D3DPRASTERCAPS_FOGVERTEX);
+    state(D3DRENDERSTATE_FOGENABLE,enabled && vertexFog);
+}
+
+void API effectFogOn(void) { fog_enable(TRUE); }
+void API effectFogTable(const BYTE *t)
+{
+    if (t) { memcpy(fogTable,t,64); fogTable[64]=t[63]; }
+}
+
+/* The setting numbers belong to the game's renderer interface. Consume them
+   here, where the corresponding Direct3D states and CPU vertex fields live. */
+int API engineState(unsigned setting, DWORD value)
+{
+    union { DWORD bits; float f; } argument={.bits=value};
+    switch (setting) {
+    case 1: return engineSelectTexture((Texture *)value);
+    case 2:
+        state(D3DRENDERSTATE_CULLMODE,value==1?D3DCULL_CCW:value==2?D3DCULL_CW:D3DCULL_NONE);
+        break;
+    case 3: {
+        DWORD filter=value && (r.caps.dpcTriCaps.dwTextureFilterCaps&D3DPTFILTERCAPS_LINEAR)
+                     ? D3DFILTER_LINEAR : D3DFILTER_NEAREST;
+        state(D3DRENDERSTATE_TEXTUREMIN,filter);
+        state(D3DRENDERSTATE_TEXTUREMAG,filter);
+        break;
+    }
+    case 4: r.clearColor=value; break;
+    case 6: state(D3DRENDERSTATE_DITHERENABLE,!!value); break;
+    case 8:
+        if (value>2) return 0;
+        effectKeyEnabled(value==1);
+        state(D3DRENDERSTATE_ALPHAFUNC,value?D3DCMP_GREATER:D3DCMP_ALWAYS);
+        state(D3DRENDERSTATE_ALPHATESTENABLE,!!value);
+        break;
+    case 10:
+        if (value>2) return 0;
+        if (value) {
+            r.depthMode=value;
+            state(D3DRENDERSTATE_ZENABLE,TRUE);
+            r.clearDepth=65535;
+        }
+        state(D3DRENDERSTATE_ZFUNC,value?D3DCMP_LESSEQUAL:D3DCMP_ALWAYS);
+        state(D3DRENDERSTATE_ZWRITEENABLE,!!value);
+        break;
+    case 13:
+        fog_enable(!!value);
+        /* Curves come from the engine's explicit fog-table updates. */
+        return !value;
+    case 14: effectFogColor(value); break;
+    case 15: texture_address(D3DTADDRESS_CLAMP,value?D3DTADDRESS_WRAP:D3DTADDRESS_CLAMP); break;
+    case 101: set_gamma(argument.f); break;
+    case 102: r.bias=(short)(int)argument.f; break;
+    case 103: break; /* The engine's flip interval was unused by the Direct3D display. */
+    default: return 0;
+    }
+    return 1;
+}
+
+void API effectFogCurve(BYTE *table,float density)
+{
     if (!table) return;
     if (!(density>0)) { memset(table,0,64); return; }
     float k=-1.44269504f*density;
@@ -499,7 +531,7 @@ void restore_gamma(void)
     gammaSaved=FALSE;
 }
 
-void API grGammaCorrectionValue(float gamma)
+void set_gamma(float gamma)
 {
     if (!r.front || gamma<=0 || gamma>8) return;
     HMODULE gdi=GetModuleHandleA("GDI32.DLL");

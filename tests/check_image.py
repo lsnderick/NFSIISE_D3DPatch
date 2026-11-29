@@ -14,7 +14,7 @@ def imports_by_address(pe):
 
 
 def relative_target(image, rva):
-    assert image[rva] == 0xe8 and image[rva+5] == 0x90, f"Expected direct call at RVA {rva:x}"
+    assert image[rva] == 0xe8, f"Expected direct call at RVA {rva:x}"
     return rva + 5 + struct.unpack_from("<i", image, rva+1)[0]
 
 
@@ -34,32 +34,61 @@ def check(original, linked, renderer):
     code = next(s for s in game.sections if s.Name.rstrip(b"\0") == b".d3dcode")
     delta = code.VirtualAddress - module.sections[0].VirtualAddress
     exports = {s.name.decode(): s.address + delta for s in module.DIRECTORY_ENTRY_EXPORT.symbols}
-    geometry = ("Quad@16", "QuadList@12", "QuadStrip@12", "Triangle@12", "TriangleList@12",
-                "TriangleStrip@12", "TriangleFan@12", "Line@8", "LineList@12", "LineStrip@12",
-                "Point@4", "IndexedPoints@12", "Points@8")
-    # The retired triangle writers also used the draw slots. Only consider
-    # surviving retail code, and take the original absolute operands as ground truth.
-    orig_image = retail.get_memory_mapped_image()
-    old_slots = set(range(0x56c9c0, 0x56ca84, 4)) | set(range(0x508700, 0x508720, 4))
-    calls = []
-    for block in retail.DIRECTORY_ENTRY_BASERELOC:
-        for fix in block.entries:
-            rva = fix.rva
-            if fix.type != 3 or 0x92a64 <= rva < 0x94479 or orig_image[rva-2:rva] != b"\xff\x15":
-                continue
-            if struct.unpack_from("<I", orig_image, rva)[0] in old_slots:
-                calls.append(rva-2)
-    assert calls
-
-    expected = {name: addr for name, addr in exports.items() if name.startswith(("_gr", "_gu"))}
+    # Match the actual dispatch order used by the retail engine. Empty is a
+    # reserved callback, and the first entry describes the renderer to the game.
+    names = (
+        "Probe@0", "Init@0", "Shutdown@0", "SelectDisplay@4", "Open@12",
+        "AllocTexture@20", "UpdateTexture@12", "ResetTextures@0", "Buffer@4",
+        "Clear@0", "Idle@0", "Flip@0", None, "Sync@4", "Clip@16", "State@8",
+        "SelectTexture@4", "Lock@0", "Unlock@4", "Read@20", "Write@20",
+        "Quad@16", "QuadList@12", "QuadStrip@12", "Triangle@12", "TriangleList@12",
+        "TriangleStrip@12", "TriangleFan@12", "Line@8", "LineList@12", "LineStrip@12",
+        "Point@4", "IndexedPoints@12", "Points@8",
+    )
+    assert all(name.startswith(("_engine", "_effect")) for name in exports)
+    retired = ((0x91bb0, 0x94479), (0x366e0, 0x367fd))
+    old_slots = set(range(0x16c9c0, 0x16ca84, 4)) | set(range(0x108700, 0x108720, 4))
+    relocations = [entry.rva for block in game.DIRECTORY_ENTRY_BASERELOC
+                   for entry in block.entries if entry.type == 3]
+    calls = {
+        "engineState@8": (0x26c43, 0x26e6f, 0x26eea),
+        "effectWrap@0": (0x295cb, 0x29aa9),
+        "effectClamp@0": (0x295e2, 0x29ac6),
+        "effectKeyEnabled@4": (0x28bb5, 0x2e84c),
+        "effectKeyColor@4": (0x28bc7,),
+        "effectFogTable@4": (0x2b3f2, 0x2b40c),
+        "effectFogColor@4": (0x2b441,),
+        "effectFogCurve@8": (0x2b480,),
+        "effectFogOn@0": (0x2b29e,),
+    }
+    assert len(names) == 34
     for address in (retail.OPTIONAL_HEADER.ImageBase, 0x600000):
         game.relocate_image(address)
         image = game.get_memory_mapped_image()
-        table = struct.unpack_from("<13I", image, 0xd8cd8)
-        assert table == tuple(address + exports["_engine" + name] for name in geometry)
-        targets = {relative_target(image, call) for call in calls}
-        assert targets == set(expected.values())
-    print(f"Verified {len(geometry)} geometry bindings and {len(calls)} direct calls at two load addresses.")
+        records = struct.unpack_from("<35I", image, 0xd8c80)
+        assert records[0] == address + 0x9d140
+        assert records[1:] == tuple(address + exports["_engine" + n] if n else 0 for n in names)
+        for start, stop in retired:
+            assert image[start:stop] == b"\xcc" * (stop-start)
+        for pos in relocations:
+            target = struct.unpack_from("<I", image, pos)[0] - address
+            assert target not in old_slots and not any(lo <= target < hi for lo, hi in retired)
+        for name, sites in calls.items():
+            assert all(relative_target(image, pos) == exports["_" + name] for pos in sites)
+        # Follow all the material switch entries. A skipped blend operation
+        # branches straight to the draw or exit according to the material.
+        for table, before_end, after_end, keep_before in (
+                (0x29400, 0x295c7, 0x2967b, False), (0x29820, 0x29aa7, 0x29bc5, False),
+                (0x2a0a0, 0x2a16d, 0x2a1e0, True), (0x2adb0, 0x2b18a, 0x2b208, True)):
+            entries = [v-address for v in struct.unpack_from("<8I", image, table)]
+            actions = ("Alpha", "Add", "Darken", None if keep_before else "Add",
+                       "Alpha", "Add", None, "Add")
+            for i, (pos, action) in enumerate(zip(entries, actions)):
+                if action:
+                    assert relative_target(image, pos) == exports["_effect" + action + "@0"]
+                else:
+                    assert pos == (before_end if i < 4 else after_end)
+    print("Verified native renderer dispatch, all material branches and both load addresses.")
 
 
 if __name__ == "__main__":

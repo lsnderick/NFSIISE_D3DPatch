@@ -10,17 +10,12 @@
 
 #define API __stdcall
 #define DROP(p) do { if (p) { (p)->lpVtbl->Release(p); (p) = NULL; } } while (0)
-#define TMU_BYTES (2u * 1024u * 1024u)
-
+typedef struct Texture Texture;
 typedef struct {
-    int smallLod, largeLod, aspect, format;
-    const void *data;
-} TexInfo;
-typedef struct {
-    int size;
     void *pixels;
-    int pitch, format, origin;
-} LfbInfo;
+    int pitch, format;
+    DWORD buffer;
+} GameLock;
 
 typedef struct {
     HWND window;
@@ -36,7 +31,7 @@ typedef struct {
     RECT clip;
     BOOL inScene, textured, usingFront;
     int depthMode, bias, fogMode;
-    DWORD key;
+    DWORD key, clearColor, clearDepth, buffer;
 } Renderer;
 extern Renderer r;
 
@@ -58,7 +53,14 @@ void *alloc_bytes(size_t size);
 void free_bytes(void *ptr);
 float pow2f_x87(float x);
 void restore_gamma(void);
-void API grSstWinClose(void);
-void API grClipWindow(DWORD x, DWORD y, DWORD right, DWORD bottom);
-void API grBufferClear(DWORD color, DWORD alpha, DWORD depth);
+void API engineClip(DWORD x, DWORD y, DWORD right, DWORD bottom);
+int API engineState(unsigned setting, DWORD value);
+int API engineSelectTexture(Texture *texture);
+int API engineResetTextures(void);
+void API effectAlpha(void);
+void API effectAdd(void);
+void API effectDarken(void);
+void API effectFogColor(DWORD color);
+void texture_address(DWORD u, DWORD v);
+void set_gamma(float gamma);
 #endif

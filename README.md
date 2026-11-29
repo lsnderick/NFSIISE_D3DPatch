@@ -39,9 +39,11 @@ The renderer targets a first-generation Pentium, Windows 95/98/XP and a Direct3D
 
 ## Rendering
 
+The hardware renderer consumes the game’s own display, state, texture, framebuffer and geometry requests. It selects the Direct3D HAL on the default display adapter. Material effects select their Direct3D blend and addressing states directly. Textures have per-image handles, and framebuffer locks return the game’s pixel pointer and pitch directly from the active surface when its format and size match.
+
 The game submits its screen-space vertices directly to the built-in renderer. It keeps the engine's packed vertex colors, prepares the texture coordinates once for vertices inside the viewport and reuses shared vertices within strips, fans and quads. At a viewport edge it interpolates the clipped vertices with perspective correction. Draws are batched in their original order, and previously applied Direct3D states are cached.
 
-Each draw uses up to one texture. The hardware driver controls how its physical texture units execute the draw. The renderer uploads the highest-detail texture level in a driver-supported format. On cards without vertex fog, it blends fog into the vertex colors.
+Each draw uses up to one texture. The hardware driver controls how its physical texture units execute the draw. The renderer uploads the highest-detail texture level in a driver-supported format. The renderer retains up to 2 MiB of source image data in system memory for updates and recovery after surface loss. DirectDraw allocates the video surfaces independently. Fog uses the latest curve supplied by the game. On cards without vertex fog, the renderer blends fog into the vertex colors.
 
 ## Building from source
 
@@ -55,3 +57,7 @@ python tests/check_image.py /path/to/NFS2SEA.EXE build/NFS2D3D.EXE
 ```
 
 The generator writes to a new output file. Choose an unused output filename for subsequent builds. Copy the generated EXE and optional INI to the game folder. The intermediate renderer image is needed only on the development computer. The retail game files belong to their respective rights holders.
+
+### NFS III renderer reference
+
+The inspected NFS III `D3DA.DLL` exports 34 `THRASH` functions. Its triangle-strip routine (RVA `0x1400`) submits transformed vertices through `IDirect3DDevice2::DrawPrimitive`. Its triangle-fan routine (RVA `0x1414`) builds 16-bit indices and calls `DrawIndexedPrimitive` with a triangle list. NFS II supplies a vertex pointer and a separate index pointer to its strip and fan routines, and its vertices still need depth and texture-coordinate preparation. A future indexed path could reduce the vertex data sent to the driver on long strips and fans. Measuring that change on early cards would establish whether it improves race performance.

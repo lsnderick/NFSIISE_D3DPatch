@@ -138,7 +138,8 @@ static HRESULT open_mode(HWND window, DWORD w, DWORD h, DWORD lw, DWORD lh)
     state(D3DRENDERSTATE_ALPHATESTENABLE, FALSE);
     state(D3DRENDERSTATE_ALPHABLENDENABLE, FALSE);
     r.depthMode = 1;
-    grClipWindow(0, 0, lw, lh);
+    r.clearDepth = 65535;
+    engineClip(0, 0, lw, lh);
     return DD_OK;
 }
 
@@ -156,26 +157,30 @@ static DWORD configured_width(void)
     return 640;
 }
 
-BOOL API grSstWinOpen(HWND window, int mode, int refresh, int format, int origin, int colors, int aux)
+static void close_display(void);
+
+BOOL API engineOpen(unsigned mode, int buffers, BOOL depth)
 {
     static const unsigned short sizes[][2] = {
-        {320,200},{320,240},{400,256},{512,384},{640,200},{640,350},{640,400},
-        {640,480},{800,600},{960,720},{856,480},{512,256},{1024,768}
+        {320,200},{640,480},{800,600},{320,200},{320,240},{400,256},{512,384},
+        {640,200},{640,350},{640,400},{960,720},{856,480},{512,256}
     };
-    (void)refresh; (void)format; (void)origin; (void)colors; (void)aux;
-    if ((unsigned)mode >= sizeof(sizes)/sizeof(*sizes)) return FALSE;
-    if (r.dd) grSstWinClose();
+    (void)buffers; /* The native display uses one front and one back buffer. */
+    BYTE *base=retail_image();
+    HWND window=base ? *(HWND *)(base+0x161b24) : NULL;
+    if (mode >= sizeof(sizes)/sizeof(*sizes)) return FALSE;
+    if (r.dd) close_display();
     DWORD w = configured_width();
     HRESULT hr = open_mode(window, w, w*3/4, sizes[mode][0], sizes[mode][1]);
     if (FAILED(hr)) {
         diag(stage, hr);
-        grSstWinClose();
+        close_display();
         if (w != 640) {
             hr = open_mode(window, 640, 480, sizes[mode][0], sizes[mode][1]);
-            if (SUCCEEDED(hr)) return TRUE;
-            diag(stage, hr);
-            grSstWinClose();
+            if (FAILED(hr)) { diag(stage, hr); close_display(); }
         }
+    }
+    if (FAILED(hr)) {
         char message[200];
         wsprintfA(message, "%s failed (0x%08lX).\r\nDirectX 5 or later and a 16-bit Direct3D hardware driver are required.", stage, (DWORD)hr);
         MessageBoxA(window, message, "NFS II SE Direct3D", MB_OK | MB_ICONERROR);
@@ -184,10 +189,23 @@ BOOL API grSstWinOpen(HWND window, int mode, int refresh, int format, int origin
         if (retail_image()) ExitProcess(1);
         return FALSE;
     }
+    state(D3DRENDERSTATE_ALPHAREF,16);
+    state(D3DRENDERSTATE_TEXTUREMAPBLEND,D3DTBLEND_MODULATE);
+    effectAlpha();
+    engineState(2,1);
+    engineState(3,1);
+    engineState(8,2);
+    engineState(4,0);
+    engineState(6,1);
+    engineState(10,depth?2:0);
+    engineState(13,0);
+    engineState(14,0xffffffffu);
+    engineState(15,0);
+    set_gamma(1.0f);
     return TRUE;
 }
 
-void API grSstWinClose(void)
+static void close_display(void)
 {
     end_scene();
     restore_gamma();
@@ -214,27 +232,59 @@ void API grSstWinClose(void)
     reset_states();
 }
 
-void API grGlideInit(void) {}
-void API grGlideShutdown(void) { if (r.dd) grSstWinClose(); }
-void API grGlideGetVersion(char *out) { memcpy(out, "2.3", 4); }
-BOOL API grSstQueryHardware(int *out)
+/* Score used by the game's renderer selector. Probe the default driver for
+   the same Direct3D HAL that open_mode subsequently requests. */
+static HRESULT CALLBACK detect_hal(GUID *id, char *description, char *name,
+                                   D3DDEVICEDESC *hardware, D3DDEVICEDESC *software, void *found)
 {
-    if (!out) return FALSE;
-    out[0] = 1; out[1] = 0; out[2] = 2; out[3] = 2;
-    out[4] = 1; out[5] = 0; out[6] = 1; out[7] = 2;
-    return TRUE;
+    (void)description; (void)name; (void)hardware; (void)software;
+    if (!id || memcmp(id,&IID_IDirect3DHALDevice,sizeof(*id))) return D3DENUMRET_OK;
+    *(BOOL *)found=TRUE;
+    return D3DENUMRET_CANCEL;
 }
-void API grSstSelect(int board) { (void)board; }
-DWORD API grSstStatus(void) { return 0x0ffff03f; }
-BOOL API grSstIsBusy(void)
-{
-    return r.front && IDirectDrawSurface_GetFlipStatus(r.front, DDGFS_ISFLIPDONE) == DDERR_WASSTILLDRAWING;
-}
-void API grSstIdle(void) { end_scene(); }
 
-void API grBufferSwap(int interval)
+int API engineProbe(void)
 {
-    (void)interval;
+    IDirectDraw *dd=NULL;
+    IDirect3D2 *d3d=NULL;
+    BOOL found=FALSE;
+    if (SUCCEEDED(DirectDrawCreate(NULL,&dd,NULL)) &&
+        SUCCEEDED(IDirectDraw_QueryInterface(dd,&IID_IDirect3D2,(void **)&d3d)))
+        IDirect3D2_EnumDevices(d3d,detect_hal,&found);
+    DROP(d3d);
+    DROP(dd);
+    return found?100:0;
+}
+
+int API engineShutdown(void)
+{
+    if (r.dd) close_display();
+    else texture_cleanup();
+    return 1;
+}
+
+int API engineInit(void)
+{
+    /* NFS II's exit-handler registry takes its callback in EAX (Watcom). */
+    typedef int (__attribute__((regparm(1))) *RegisterExit)(int (API *)(void));
+    BYTE *base=retail_image();
+    if (!base) return 0;
+    ((RegisterExit)(base+0xa953f))(engineShutdown);
+    return 1;
+}
+
+int API engineSelectDisplay(int index) { return index==0; }
+void API engineIdle(void) { /* Optional frame boundary in the engine interface. */ }
+int API engineSync(unsigned kind)
+{
+    if (kind==1)
+        return r.front && IDirectDrawSurface_GetFlipStatus(r.front,DDGFS_ISFLIPDONE)==DDERR_WASSTILLDRAWING;
+    if (kind!=2) end_scene();
+    return 0;
+}
+
+void API engineFlip(void)
+{
     if (!r.front) return;
     end_scene();
     HRESULT hr = IDirectDrawSurface_Flip(r.front, NULL, DDFLIP_WAIT);
