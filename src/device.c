@@ -24,6 +24,12 @@ void state(D3DRENDERSTATETYPE which, DWORD value)
     } else diag("SetRenderState", hr);
 }
 
+BOOL unbind_for_eviction(void)
+{
+    state(D3DRENDERSTATE_TEXTUREHANDLE, 0);
+    return valid[D3DRENDERSTATE_TEXTUREHANDLE] && states[D3DRENDERSTATE_TEXTUREHANDLE] == 0;
+}
+
 static BYTE *retail_image(void)
 {
     BYTE *base=(BYTE *)GetModuleHandleA(NULL);

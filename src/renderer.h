@@ -39,6 +39,7 @@ void flush(void);
 void end_scene(void);
 void reset_states(void);
 void state(D3DRENDERSTATETYPE which, DWORD value);
+BOOL unbind_for_eviction(void);
 extern BOOL textureDirty;
 void texture_bind(void);
 void texture_formats(void);

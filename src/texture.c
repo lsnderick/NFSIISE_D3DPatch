@@ -81,6 +81,9 @@ static BOOL evict(Texture *protect)
         if (t!=protect && t->surface && (!old || clockTick-t->used>clockTick-old->used)) old=t;
     if (!old) return FALSE;
     end_scene();
+    /* Selection is deferred until the next draw. The driver can still
+       have the old image bound while we try to allocate its replacement. */
+    if (!unbind_for_eviction()) return FALSE;
     drop_gpu(old);
     return TRUE;
 }
