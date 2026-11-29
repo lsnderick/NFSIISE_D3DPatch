@@ -1,0 +1,234 @@
+#define INITGUID
+#include "renderer.h"
+
+Renderer r;
+static BOOL ownCoop, switchedMode;
+static HWND temporaryWindow;
+static DDSURFACEDESC previous;
+static DWORD initialCoop;
+static const char *stage;
+static DWORD states[64];
+static BYTE valid[64];
+static const DWORD widths[] = {640,800,1024,1280,1600};
+
+void reset_states(void) { memset(valid, 0, sizeof(valid)); }
+
+void state(D3DRENDERSTATETYPE which, DWORD value)
+{
+    if (!r.device || (valid[which] && states[which] == value)) return;
+    flush();
+    HRESULT hr = IDirect3DDevice2_SetRenderState(r.device, which, value);
+    if (SUCCEEDED(hr)) {
+        valid[which] = 1;
+        states[which] = value;
+    } else diag("SetRenderState", hr);
+}
+
+static HRESULT direct_draw(void)
+{
+    /* The game can reserve exclusive mode on its window thread. Reuse its
+       DirectDraw2 reference while it owns the cooperative level. */
+    BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+    IMAGE_NT_HEADERS32 *nt = (void *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+    if (nt->FileHeader.TimeDateStamp == 0x342709e1 && nt->OptionalHeader.SizeOfImage == 0x1c7000) {
+        IDirectDraw2 *existing = *(IDirectDraw2 **)(base + 0xd30a0);
+        initialCoop = *(DWORD *)(base + 0xd3094);
+        if (existing && (initialCoop & DDSCL_EXCLUSIVE)) {
+            IDirectDraw2_AddRef(existing);
+            r.dd = existing;
+            return DD_OK;
+        }
+    }
+    IDirectDraw *dd1 = NULL;
+    stage = "DirectDrawCreate";
+    HRESULT hr = DirectDrawCreate(NULL, &dd1, NULL);
+    if (FAILED(hr)) return hr;
+    stage = "DirectDraw2 interface";
+    hr = IDirectDraw_QueryInterface(dd1, &IID_IDirectDraw2, (void **)&r.dd);
+    DROP(dd1);
+    if (FAILED(hr)) return hr;
+    stage = "SetCooperativeLevel";
+    hr = IDirectDraw2_SetCooperativeLevel(r.dd, r.window, DDSCL_FULLSCREEN | DDSCL_EXCLUSIVE);
+    ownCoop = SUCCEEDED(hr);
+    return hr;
+}
+
+#define TRY(label, expr) do { stage = (label); HRESULT h_ = (expr); if (FAILED(h_)) return h_; } while (0)
+
+static HRESULT open_mode(HWND window, DWORD w, DWORD h, DWORD lw, DWORD lh)
+{
+    if (!window) {
+        /* The display probe may run before the engine creates its window. */
+        temporaryWindow=CreateWindowExA(0,"STATIC","NFS II SE Direct3D",WS_POPUP,
+                                        0,0,w,h,NULL,NULL,GetModuleHandleA(NULL),NULL);
+        if (!temporaryWindow) { stage="Create display window"; return E_FAIL; }
+        ShowWindow(temporaryWindow,SW_SHOW);
+        window=temporaryWindow;
+    }
+    r.window = window;
+    r.width = w;
+    r.height = h;
+    r.logicalWidth = lw;
+    r.logicalHeight = lh;
+    r.scaleX = (float)w / lw;
+    r.scaleY = (float)h / lh;
+    r.uvScaleX = r.uvScaleY = 1.0f / 256.0f;
+    TRY("DirectDraw cooperative level", direct_draw());
+    previous.dwSize = sizeof(previous);
+    TRY("GetDisplayMode", IDirectDraw2_GetDisplayMode(r.dd, &previous));
+    TRY("Direct3D 5 interface", IDirectDraw2_QueryInterface(r.dd, &IID_IDirect3D2, (void **)&r.d3d));
+    TRY("16-bit display mode", IDirectDraw2_SetDisplayMode(r.dd, w, h, 16, 0, 0));
+    switchedMode = TRUE;
+
+    DDSURFACEDESC d = {0};
+    d.dwSize = sizeof(d);
+    d.dwFlags = DDSD_CAPS | DDSD_BACKBUFFERCOUNT;
+    d.dwBackBufferCount = 1;
+    d.ddsCaps.dwCaps = DDSCAPS_PRIMARYSURFACE | DDSCAPS_3DDEVICE | DDSCAPS_FLIP |
+                       DDSCAPS_COMPLEX | DDSCAPS_VIDEOMEMORY;
+    TRY("Primary flip chain", IDirectDraw2_CreateSurface(r.dd, &d, &r.front, NULL));
+    DDSCAPS attached = {DDSCAPS_BACKBUFFER};
+    TRY("Back buffer", IDirectDrawSurface_GetAttachedSurface(r.front, &attached, &r.back));
+    DDSURFACEDESC back = {0};
+    back.dwSize = sizeof(back);
+    TRY("Back buffer dimensions", IDirectDrawSurface_GetSurfaceDesc(r.back, &back));
+    r.screen = back.ddpfPixelFormat;
+    if (back.dwWidth != w || back.dwHeight != h || r.screen.dwRGBBitCount != 16 ||
+        !((r.screen.dwRBitMask == 0xf800 && r.screen.dwGBitMask == 0x7e0) ||
+          (r.screen.dwRBitMask == 0x7c00 && r.screen.dwGBitMask == 0x3e0)) ||
+        r.screen.dwBBitMask != 0x1f) {
+        stage = "16-bit RGB back buffer";
+        return DDERR_INVALIDMODE;
+    }
+    d.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_ZBUFFERBITDEPTH;
+    d.dwWidth = w;
+    d.dwHeight = h;
+    d.dwBackBufferCount = 0;
+    d.dwZBufferBitDepth = 16;
+    d.ddsCaps.dwCaps = DDSCAPS_ZBUFFER | DDSCAPS_VIDEOMEMORY;
+    TRY("16-bit depth buffer", IDirectDraw2_CreateSurface(r.dd, &d, &r.depth, NULL));
+    TRY("Attach depth buffer", IDirectDrawSurface_AddAttachedSurface(r.back, r.depth));
+    TRY("Direct3D HAL", IDirect3D2_CreateDevice(r.d3d, &IID_IDirect3DHALDevice, r.back, &r.device));
+    D3DDEVICEDESC emu = {0};
+    emu.dwSize = r.caps.dwSize = offsetof(D3DDEVICEDESC, dwMaxTextureRepeat);
+    TRY("Device capabilities", IDirect3DDevice2_GetCaps(r.device, &r.caps, &emu));
+    TRY("Create viewport", IDirect3D2_CreateViewport(r.d3d, &r.viewport, NULL));
+    TRY("Attach viewport", IDirect3DDevice2_AddViewport(r.device, r.viewport));
+    D3DVIEWPORT2 vp = {sizeof(vp), 0, 0, w, h, -1, 1, 2, 2, 0, 1};
+    TRY("Set viewport", IDirect3DViewport2_SetViewport2(r.viewport, &vp));
+    TRY("Select viewport", IDirect3DDevice2_SetCurrentViewport(r.device, r.viewport));
+    texture_formats();
+    reset_states();
+    state(D3DRENDERSTATE_SHADEMODE, D3DSHADE_GOURAUD);
+    state(D3DRENDERSTATE_CULLMODE, D3DCULL_NONE);
+    state(D3DRENDERSTATE_TEXTUREPERSPECTIVE, TRUE);
+    state(D3DRENDERSTATE_ZFUNC, D3DCMP_LESSEQUAL);
+    state(D3DRENDERSTATE_ZENABLE, TRUE);
+    state(D3DRENDERSTATE_ZWRITEENABLE, TRUE);
+    state(D3DRENDERSTATE_SPECULARENABLE, FALSE);
+    state(D3DRENDERSTATE_ALPHATESTENABLE, FALSE);
+    state(D3DRENDERSTATE_ALPHABLENDENABLE, FALSE);
+    r.depthMode = 1;
+    grClipWindow(0, 0, lw, lh);
+    return DD_OK;
+}
+
+static DWORD configured_width(void)
+{
+    char path[MAX_PATH];
+    DWORD n = GetModuleFileNameA(NULL, path, sizeof(path));
+    if (!n || n >= sizeof(path)) return 640;
+    while (n && path[n-1] != '\\' && path[n-1] != '/') --n;
+    if (n + sizeof("NFS2D3D.INI") > sizeof(path)) return 640;
+    memcpy(path+n, "NFS2D3D.INI", sizeof("NFS2D3D.INI"));
+    DWORD w = GetPrivateProfileIntA("Display", "Width", 640, path);
+    for (unsigned i = 0; i < sizeof(widths)/sizeof(*widths); ++i)
+        if (w == widths[i]) return w;
+    return 640;
+}
+
+BOOL API grSstWinOpen(HWND window, int mode, int refresh, int format, int origin, int colors, int aux)
+{
+    static const unsigned short sizes[][2] = {
+        {320,200},{320,240},{400,256},{512,384},{640,200},{640,350},{640,400},
+        {640,480},{800,600},{960,720},{856,480},{512,256},{1024,768}
+    };
+    (void)refresh; (void)format; (void)origin; (void)colors; (void)aux;
+    if ((unsigned)mode >= sizeof(sizes)/sizeof(*sizes)) return FALSE;
+    if (r.dd) grSstWinClose();
+    DWORD w = configured_width();
+    HRESULT hr = open_mode(window, w, w*3/4, sizes[mode][0], sizes[mode][1]);
+    if (FAILED(hr)) {
+        diag(stage, hr);
+        grSstWinClose();
+        if (w != 640) {
+            hr = open_mode(window, 640, 480, sizes[mode][0], sizes[mode][1]);
+            if (SUCCEEDED(hr)) return TRUE;
+            diag(stage, hr);
+            grSstWinClose();
+        }
+        char message[200];
+        wsprintfA(message, "%s failed (0x%08lX).\r\nDirectX 5 or later and a 16-bit Direct3D hardware driver are required.", stage, (DWORD)hr);
+        MessageBoxA(window, message, "NFS II SE Direct3D", MB_OK | MB_ICONERROR);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+void API grSstWinClose(void)
+{
+    end_scene();
+    restore_gamma();
+    framebuffer_cleanup();
+    texture_cleanup();
+    if (r.viewport && r.device) IDirect3DDevice2_DeleteViewport(r.device, r.viewport);
+    DROP(r.viewport);
+    DROP(r.device);
+    DROP(r.d3d);
+    if (r.back && r.depth) IDirectDrawSurface_DeleteAttachedSurface(r.back, 0, r.depth);
+    DROP(r.depth);
+    DROP(r.back);
+    DROP(r.front);
+    if (r.dd && switchedMode) {
+        if (ownCoop) IDirectDraw2_RestoreDisplayMode(r.dd);
+        else IDirectDraw2_SetDisplayMode(r.dd, previous.dwWidth, previous.dwHeight,
+                                         previous.ddpfPixelFormat.dwRGBBitCount, 0, 0);
+    }
+    if (ownCoop && r.dd) IDirectDraw2_SetCooperativeLevel(r.dd, r.window, DDSCL_NORMAL);
+    DROP(r.dd);
+    if (temporaryWindow) { DestroyWindow(temporaryWindow); temporaryWindow=NULL; }
+    memset(&r, 0, sizeof(r));
+    ownCoop = switchedMode = FALSE;
+    reset_states();
+}
+
+void API grGlideInit(void) {}
+void API grGlideShutdown(void) { if (r.dd) grSstWinClose(); }
+void API grGlideGetVersion(char *out) { memcpy(out, "2.3", 4); }
+BOOL API grSstQueryHardware(int *out)
+{
+    if (!out) return FALSE;
+    out[0] = 1; out[1] = 0; out[2] = 2; out[3] = 2;
+    out[4] = 1; out[5] = 0; out[6] = 1; out[7] = 2;
+    return TRUE;
+}
+void API grSstSelect(int board) { (void)board; }
+DWORD API grSstStatus(void) { return 0x0ffff03f; }
+BOOL API grSstIsBusy(void)
+{
+    return r.front && IDirectDrawSurface_GetFlipStatus(r.front, DDGFS_ISFLIPDONE) == DDERR_WASSTILLDRAWING;
+}
+void API grSstIdle(void) { end_scene(); }
+
+void API grBufferSwap(int interval)
+{
+    (void)interval;
+    if (!r.front) return;
+    end_scene();
+    HRESULT hr = IDirectDrawSurface_Flip(r.front, NULL, DDFLIP_WAIT);
+    if (hr == DDERR_SURFACELOST) {
+        if (SUCCEEDED(IDirectDrawSurface_Restore(r.front)) && SUCCEEDED(IDirectDrawSurface_Restore(r.depth))) {
+            texture_lost();
+        }
+    } else if (FAILED(hr)) diag("Flip", hr);
+}

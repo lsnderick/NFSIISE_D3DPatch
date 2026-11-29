@@ -1,0 +1,59 @@
+#include "renderer.h"
+
+void *memcpy(void *dst, const void *src, size_t n)
+{
+    void *result = dst;
+    __asm__ volatile("rep movsb" : "+D"(dst), "+S"(src), "+c"(n) : : "memory");
+    return result;
+}
+
+void *memset(void *dst, int c, size_t n)
+{
+    void *result = dst;
+    __asm__ volatile("rep stosb" : "+D"(dst), "+c"(n) : "a"(c) : "memory");
+    return result;
+}
+
+int memcmp(const void *a, const void *b, size_t n)
+{
+    const unsigned char *p = a, *q = b;
+    while (n--) {
+        if (*p != *q) return (int)*p - *q;
+        ++p;
+        ++q;
+    }
+    return 0;
+}
+
+void *alloc_bytes(size_t size) { return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size); }
+void free_bytes(void *p) { if (p) HeapFree(GetProcessHeap(), 0, p); }
+
+float pow2f_x87(float x)
+{
+    float result;
+    if (x < -126) return 0;
+    if (x > 126) x = 126;
+    __asm__ volatile("flds %1; fld %%st(0); frndint; fxch; fsub %%st(1); "
+                     "f2xm1; fld1; faddp; fscale; fstp %%st(1); fstps %0"
+                     : "=m"(result) : "m"(x) : "st", "st(1)", "st(2)");
+    return result;
+}
+
+void diag(const char *operation, HRESULT result)
+{
+    static const char *seen[24];
+    static unsigned count;
+    for (unsigned i = 0; i < count; ++i) if (seen[i] == operation) return;
+    if (count == sizeof(seen)/sizeof(*seen)) return;
+    seen[count++] = operation;
+    char line[160];
+    int n = wsprintfA(line, "%s (0x%08lX)\r\n", operation, (DWORD)result);
+    HANDLE file = CreateFileA("NFS2D3D.LOG", GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                              count == 1 ? CREATE_ALWAYS : OPEN_ALWAYS, 0, NULL);
+    if (file != INVALID_HANDLE_VALUE) {
+        DWORD written;
+        SetFilePointer(file, 0, NULL, FILE_END);
+        WriteFile(file, line, n, &written, NULL);
+        CloseHandle(file);
+    }
+}
