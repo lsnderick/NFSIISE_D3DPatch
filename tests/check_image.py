@@ -25,6 +25,12 @@ def check(original, linked, renderer):
     assert not game.get_warnings(), game.get_warnings()
     assert retail.OPTIONAL_HEADER.AddressOfEntryPoint == game.OPTIONAL_HEADER.AddressOfEntryPoint
     assert (game.OPTIONAL_HEADER.MajorSubsystemVersion, game.OPTIONAL_HEADER.MinorSubsystemVersion) == (4, 0)
+    # The linked renderer reaches the graphics driver through DirectDraw.
+    # Keep an external renderer loader out of the runtime dependencies.
+    native_imports = set(imports_by_address(module).values())
+    assert {dll for dll, _, _ in native_imports} == {b"ddraw.dll", b"user32.dll", b"kernel32.dll"}
+    assert {name for dll, name, _ in native_imports if dll == b"ddraw.dll"} == {b"DirectDrawCreate"}
+    assert not any(name and name.startswith(b"LoadLibrary") for _, name, _ in native_imports)
     original_imports = imports_by_address(retail)
     imports = imports_by_address(game)
     assert original_imports.items() <= imports.items()

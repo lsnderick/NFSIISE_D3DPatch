@@ -14,27 +14,73 @@ struct Texture {
     BYTE *source;
     IDirectDrawSurface *surface;
     D3DTEXTUREHANDLE handle;
-    BOOL uploaded, keyed, requiresStaging;
+    BYTE uploaded, keyed, requiresStaging, indexed8, preferRGB;
 };
+/* The front end allocates separate handles for its 32 x 32 tiles. Blank
+   ARGB1555 tiles can share both the recovery pixels and the Direct3D surface.
+   Keep their logical handles independent so any one tile can be edited. */
+static BYTE blankPixels[32*32*2];
+static Texture blankTile = {.width=32, .height=32, .format=ARGB1555,
+                            .bytes=sizeof(blankPixels), .source=blankPixels};
 static Texture *textures, *selected;
 static DWORD reservedBytes;
-static struct { DWORD colors[256], id; } palettes[16];
+static struct { DWORD colors[256], id; IDirectDrawPalette *dd; } palettes[16];
 static unsigned slot, serial, clockTick;
-static DDPIXELFORMAT formats[32];
-static unsigned nFormats;
-BOOL textureDirty;
+/* Opaque, one-bit alpha, four-bit alpha and eight-bit alpha. */
+static const unsigned alphaBits[] = {0,1,4,8};
+static DDPIXELFORMAT formats[4], indexedFormat;
+static int formatScores[4];
+static DWORD packedPalette[256], packedId;
+static BOOL paletteReady;
+BOOL textureDirty, blankTexture;
+
+static unsigned format_class(int format)
+{
+    if (format==ARGB1555) return 1;
+    if (format==ARGB4444 || format==AI44) return 2;
+    return format==AP88 ? 3 : 0;
+}
+
+static BOOL native_layout(const DDPIXELFORMAT *p, int format)
+{
+    if (p->dwRGBBitCount!=16) return FALSE;
+    DWORD a=p->dwRGBAlphaBitMask, red=p->dwRBitMask, green=p->dwGBitMask, blue=p->dwBBitMask;
+    if (format==RGB565) return !a && red==0xf800 && green==0x07e0 && blue==0x001f;
+    if (format==ARGB1555) return a==0x8000 && red==0x7c00 && green==0x03e0 && blue==0x001f;
+    return format==ARGB4444 && a==0xf000 && red==0x0f00 && green==0x00f0 && blue==0x000f;
+}
 
 static HRESULT CALLBACK enum_format(DDSURFACEDESC *d, void *user)
 {
     (void)user;
-    DDPIXELFORMAT *p=&d->ddpfPixelFormat;
-    if ((p->dwFlags & DDPF_RGB) && (p->dwRGBBitCount==16 || p->dwRGBBitCount==32) &&
-        p->dwRBitMask && p->dwGBitMask && p->dwBBitMask && nFormats<32) formats[nFormats++]=*p;
+    const DDPIXELFORMAT *p=&d->ddpfPixelFormat;
+    if ((p->dwFlags & DDPF_PALETTEINDEXED8) && p->dwRGBBitCount==8 &&
+        !(p->dwFlags & (DDPF_ALPHAPIXELS | DDPF_FOURCC))) indexedFormat=*p;
+    if (!(p->dwFlags & DDPF_RGB) || (p->dwRGBBitCount!=16 && p->dwRGBBitCount!=32) ||
+        !p->dwRBitMask || !p->dwGBitMask || !p->dwBBitMask) return D3DENUMRET_OK;
+    int bits=0;
+    for (DWORD m=p->dwRGBAlphaBitMask;m;m&=m-1) ++bits;
+    static const int preferred[]={RGB565,ARGB1555,ARGB4444,AP88};
+    for (unsigned i=0;i<4;++i) {
+        int alpha=(int)alphaBits[i], difference=bits-alpha;
+        int score=100-4*(difference<0?-difference:difference);
+        if (alpha && !bits) score-=300;
+        if (!alpha && bits) score-=25;
+        if (p->dwRGBBitCount==16) score+=14;
+        if (!alpha && p->dwGBitMask==0x7e0) score+=2;
+        /* Break equivalent quality scores in favor of a byte-for-byte upload. */
+        score=2*score+native_layout(p,preferred[i]);
+        if (score>formatScores[i]) { formats[i]=*p; formatScores[i]=score; }
+    }
     return D3DENUMRET_OK;
 }
+
 void texture_formats(void)
 {
-    nFormats=0;
+    memset(formats,0,sizeof(formats));
+    memset(&indexedFormat,0,sizeof(indexedFormat));
+    for (unsigned i=0;i<4;++i) formatScores[i]=-10000;
+    paletteReady=FALSE;
     IDirect3DDevice2_EnumTextureFormats(r.device,enum_format,NULL);
 }
 static void drop_gpu(Texture *t)
@@ -42,7 +88,7 @@ static void drop_gpu(Texture *t)
     if (t->handle && t==selected) state(D3DRENDERSTATE_TEXTUREHANDLE,0);
     DROP(t->surface);
     t->handle=0;
-    t->uploaded=t->keyed=FALSE;
+    t->uploaded=t->keyed=t->indexed8=FALSE;
 }
 int API engineResetTextures(void)
 {
@@ -51,13 +97,17 @@ int API engineResetTextures(void)
     end_scene();
     if (selected) state(D3DRENDERSTATE_TEXTUREHANDLE,0);
     selected=NULL;
+    blankTexture=FALSE;
     while (textures) {
         Texture *t=textures;
         textures=t->next;
         drop_gpu(t);
-        free_bytes(t->source);
+        if (t->source!=blankPixels) free_bytes(t->source);
         free_bytes(t);
     }
+    drop_gpu(&blankTile);
+    for (unsigned i=0;i<16;++i) DROP(palettes[i].dd);
+    blankTile.requiresStaging=FALSE;
     reservedBytes=0;
     textureDirty=TRUE;
     return 1;
@@ -71,19 +121,21 @@ void texture_cleanup(void)
 }
 void texture_lost(void)
 {
+    if (selected) state(D3DRENDERSTATE_TEXTUREHANDLE,0);
+    drop_gpu(&blankTile);
     for (Texture *t=textures;t;t=t->next) drop_gpu(t);
     textureDirty=TRUE;
 }
 static BOOL evict(Texture *protect)
 {
-    Texture *old=NULL;
+    Texture *old=blankTile.surface && protect!=&blankTile ? &blankTile : NULL;
     for (Texture *t=textures;t;t=t->next)
         if (t!=protect && t->surface && (!old || clockTick-t->used>clockTick-old->used)) old=t;
     if (!old) return FALSE;
     end_scene();
     /* Selection is deferred until the next draw. The driver can still
        have the old image bound while we try to allocate its replacement. */
-    if (!unbind_for_eviction()) return FALSE;
+    if (!bind_texture_handle(0)) return FALSE;
     drop_gpu(old);
     return TRUE;
 }
@@ -123,6 +175,7 @@ static void set_palette(const DWORD *palette)
         }
     }
     slot=serial%16;
+    DROP(palettes[slot].dd);
     memcpy(palettes[slot].colors,palette,1024);
     palettes[slot].id=++serial;
     textureDirty=TRUE;
@@ -131,40 +184,37 @@ static void set_palette(const DWORD *palette)
 Texture *API engineUpdateTexture(Texture *t,const void *pixels,const DWORD *palette)
 {
     if (t && pixels) {
-        if (t->uploaded) flush();
-        if (!t->source) t->source=alloc_bytes(t->bytes);
-        if (!t->source) return NULL;
-        memcpy(t->source,pixels,t->bytes);
+        BOOL blank=t->format==ARGB1555 && t->width==32 && t->height==32 &&
+                   !memcmp(pixels,blankPixels,sizeof(blankPixels));
+        if (blank && t->surface) {
+            end_scene();
+            if (bind_texture_handle(0)) {
+                drop_gpu(t);
+                textureDirty=TRUE;
+            } else blank=FALSE;
+        }
+        if (blank) {
+            if (t->source!=blankPixels) free_bytes(t->source);
+            t->source=blankPixels;
+        } else {
+            if (t->uploaded) flush();
+            if (!t->source || t->source==blankPixels) {
+                BYTE *source=alloc_pixels(t->bytes);
+                if (!source) return NULL;
+                t->source=source;
+            }
+            memcpy(t->source,pixels,t->bytes);
+        }
         t->uploaded=FALSE;
-        if (selected==t) textureDirty=TRUE;
+        if (selected==t) {
+            blankTexture=blank && formats[1].dwRGBAlphaBitMask;
+            textureDirty=TRUE;
+        }
     }
     if (palette) set_palette(palette);
     return t;
 }
 
-static unsigned mask_bits(DWORD m)
-{
-    unsigned n=0;
-    while (m) { m&=m-1; ++n; }
-    return n;
-}
-static const DDPIXELFORMAT *choose_format(int format)
-{
-    int alpha = format==ARGB1555?1:format==ARGB4444 || format==AI44?4:format==AP88?8:0;
-    const DDPIXELFORMAT *best=NULL;
-    int score=-10000;
-    for (unsigned i=0;i<nFormats;++i) {
-        const DDPIXELFORMAT *p=&formats[i];
-        int bits=mask_bits(p->dwRGBAlphaBitMask), difference=bits-alpha;
-        int s=100-(difference<0?-difference:difference)*4;
-        if (alpha && !bits) s-=300;
-        if (!alpha && bits) s-=25;
-        if (p->dwRGBBitCount==16) s+=14;
-        if (!alpha && p->dwGBitMask==0x7e0) s+=2;
-        if (s>score) { score=s; best=p; }
-    }
-    return best;
-}
 static DWORD component(unsigned value,DWORD mask)
 {
     if (!mask) return 0;
@@ -178,6 +228,36 @@ static DWORD pack(const DDPIXELFORMAT *p,DWORD c)
 }
 static unsigned five(unsigned n) { return (n<<3)|(n>>2); }
 static unsigned six(unsigned n) { return (n<<2)|(n>>4); }
+/* A P8 driver samples RGB palette entries. Match the channel precision of the
+   RGB surface otherwise selected by this driver, including before filtering. */
+static IDirectDrawPalette *native_palette(void)
+{
+    if (palettes[slot].dd) return palettes[slot].dd;
+    const DDPIXELFORMAT *p=&formats[0];
+    /* Legacy MODULATE has different alpha semantics on RGB and RGBA surfaces. */
+    if (p->dwRGBAlphaBitMask) return NULL;
+    BOOL rgb565=native_layout(p,RGB565);
+    BOOL rgb555=p->dwRGBBitCount==16 && p->dwRBitMask==0x7c00 &&
+                p->dwGBitMask==0x3e0 && p->dwBBitMask==0x1f;
+    BOOL rgb888=p->dwRGBBitCount==32 && p->dwRBitMask==0xff0000 &&
+                p->dwGBitMask==0xff00 && p->dwBBitMask==0xff;
+    if (!(rgb565 || rgb555 || rgb888)) return NULL;
+    PALETTEENTRY entries[256];
+    for (unsigned i=0;i<256;++i) {
+        DWORD c=palettes[slot].colors[i];
+        unsigned red=(c>>16)&255, green=(c>>8)&255, blue=c&255;
+        if (!rgb888) {
+            red=five((red*31+127)/255);
+            blue=five((blue*31+127)/255);
+            green=rgb565?six((green*63+127)/255):five((green*31+127)/255);
+        }
+        entries[i]=(PALETTEENTRY){red,green,blue,0};
+    }
+    HRESULT hr=IDirectDraw2_CreatePalette(r.dd,DDPCAPS_8BIT|DDPCAPS_ALLOW256,
+                                          entries,&palettes[slot].dd,NULL);
+    return SUCCEEDED(hr)?palettes[slot].dd:NULL;
+}
+
 static DWORD unpack(const Texture *t,unsigned pos)
 {
     unsigned v=t->bytes==(unsigned)(t->width*t->height*2)?((const WORD *)t->source)[pos]:t->source[pos];
@@ -212,10 +292,51 @@ static HRESULT load_from_system_memory(IDirectDrawSurface *dest, IDirectDrawSurf
     return hr;
 }
 
-static BOOL upload(Texture *t)
+static void write_pixels(const Texture *t, const DDPIXELFORMAT *fmt, const DDSURFACEDESC *lock,
+                         int w, int h)
 {
-    const DDPIXELFORMAT *fmt=choose_format(t->format);
-    if (!fmt) return FALSE;
+    BYTE *line=lock->lpSurface;
+    BOOL indexed=fmt==&indexedFormat;
+    BOOL direct=indexed || native_layout(fmt,t->format);
+    unsigned pixelBytes=indexed?1u:2u;
+    if (direct && w==t->width && h==t->height) {
+        unsigned rowBytes=pixelBytes*w;
+        if (lock->lPitch==(LONG)rowBytes) memcpy(line,t->source,t->bytes);
+        else for (int y=0;y<h;++y,line+=lock->lPitch)
+            memcpy(line,t->source+y*rowBytes,rowBytes);
+        return;
+    }
+    if (t->format==PAL8 && !indexed && (!paletteReady || packedId!=palettes[slot].id)) {
+        for (unsigned i=0;i<256;++i) packedPalette[i]=pack(fmt,palettes[slot].colors[i]|0xff000000);
+        packedId=palettes[slot].id;
+        paletteReady=TRUE;
+    }
+    /* Advance to floor(x*sourceWidth/w) without a division per texel.
+       Driver minimum sizes and square-only textures can require resampling. */
+    int step=t->width/w, remainder=t->width%w;
+    for (int y=0;y<h;++y,line+=lock->lPitch) {
+        unsigned pos=(h==t->height?y:y*t->height/h)*t->width;
+        if (direct && w==t->width) { memcpy(line,t->source+pixelBytes*pos,pixelBytes*w); continue; }
+        int error=0;
+        for (int x=0;x<w;++x) {
+            DWORD pixel;
+            if (indexed) pixel=t->source[pos];
+            else if (direct) pixel=((const WORD *)t->source)[pos];
+            else if (t->format==PAL8) pixel=packedPalette[t->source[pos]];
+            else pixel=pack(fmt,unpack(t,pos));
+            if (indexed) line[x]=(BYTE)pixel;
+            else if (fmt->dwRGBBitCount==16) ((WORD *)line)[x]=(WORD)pixel;
+            else ((DWORD *)line)[x]=pixel;
+            pos+=step;
+            error+=remainder;
+            if (error>=w) { ++pos; error-=w; }
+        }
+    }
+}
+
+static BOOL upload(Texture *t,const DDPIXELFORMAT *fmt,IDirectDrawPalette *palette)
+{
+    if (!fmt->dwSize) return FALSE;
     int w=t->width,h=t->height;
     if (r.caps.dpcTriCaps.dwTextureCaps&D3DPTEXTURECAPS_SQUAREONLY) w=h=w>h?w:h;
     w=texture_size(w,r.caps.dwMinTextureWidth,r.caps.dwMaxTextureWidth);
@@ -233,6 +354,10 @@ static BOOL upload(Texture *t)
         } while ((hr==DDERR_OUTOFVIDEOMEMORY || hr==E_OUTOFMEMORY) && evict(t));
         if (FAILED(hr)) return FALSE;
     }
+    if (palette && !t->indexed8 && FAILED(IDirectDrawSurface_SetPalette(t->surface,palette))) {
+        drop_gpu(t);
+        return FALSE;
+    }
     IDirectDrawSurface *staging=NULL, *writable=t->surface;
     DDSURFACEDESC locked={0};
     locked.dwSize=sizeof(locked);
@@ -246,6 +371,7 @@ static BOOL upload(Texture *t)
         /* Some early HALs accept texture uploads only through Texture2::Load. */
         d.ddsCaps.dwCaps=DDSCAPS_TEXTURE|DDSCAPS_SYSTEMMEMORY;
         hr=IDirectDraw2_CreateSurface(r.dd,&d,&staging,NULL);
+        if (SUCCEEDED(hr) && palette) hr=IDirectDrawSurface_SetPalette(staging,palette);
         if (SUCCEEDED(hr)) {
             writable=staging;
             hr=IDirectDrawSurface_Lock(writable,NULL,&locked,DDLOCK_WAIT|DDLOCK_WRITEONLY,NULL);
@@ -257,21 +383,7 @@ static BOOL upload(Texture *t)
         }
     }
 
-    BOOL direct=fmt->dwRGBBitCount==16 && ((t->format==RGB565 && fmt->dwRBitMask==0xf800 && fmt->dwGBitMask==0x7e0) ||
-        (t->format==ARGB1555 && fmt->dwRGBAlphaBitMask==0x8000 && fmt->dwRBitMask==0x7c00) ||
-        (t->format==ARGB4444 && fmt->dwRGBAlphaBitMask==0xf000 && fmt->dwRBitMask==0xf00));
-    DWORD lut[256];
-    if (t->format==PAL8) for (unsigned i=0;i<256;++i) lut[i]=pack(fmt,palettes[slot].colors[i]|0xff000000);
-    for (int y=0;y<h;++y) {
-        BYTE *line=(BYTE *)locked.lpSurface+y*locked.lPitch;
-        unsigned base=(y*t->height/h)*t->width;
-        if (direct && w==t->width) { memcpy(line,t->source+base*2,w*2); continue; }
-        for (int x=0;x<w;++x) {
-            unsigned pos=base+x*t->width/w;
-            DWORD out=t->format==PAL8?lut[t->source[pos]]:pack(fmt,unpack(t,pos));
-            if (fmt->dwRGBBitCount==16) ((WORD *)line)[x]=(WORD)out; else ((DWORD *)line)[x]=out;
-        }
-    }
+    write_pixels(t,fmt,&locked,w,h);
     hr=IDirectDrawSurface_Unlock(writable,locked.lpSurface);
     if (SUCCEEDED(hr) && staging) {
         hr=load_from_system_memory(t->surface,staging);
@@ -286,6 +398,7 @@ static BOOL upload(Texture *t)
         DROP(tex);
         if (FAILED(hr)) { drop_gpu(t); return FALSE; }
     }
+    t->indexed8=palette!=NULL;
     t->uploaded=TRUE;
     t->paletteId=palettes[slot].id;
     return TRUE;
@@ -294,14 +407,39 @@ static BOOL upload(Texture *t)
 void texture_bind(void)
 {
     Texture *t=selected;
+    if (t && t->source==blankPixels) t=&blankTile;
     textureDirty=FALSE;
     if (!r.textured || !t || !t->source || !r.device) { state(D3DRENDERSTATE_TEXTUREHANDLE,0); return; }
     t->used=++clockTick;
-    if (!t->uploaded || ((t->format==PAL8 || t->format==AP88) && t->paletteId!=palettes[slot].id)) {
-        if (!upload(t)) { state(D3DRENDERSTATE_TEXTUREHANDLE,0); return; }
+    const DDPIXELFORMAT *fmt=&formats[format_class(t->format)];
+    BOOL paletteChanged=(t->format==PAL8 || t->format==AP88) && t->paletteId!=palettes[slot].id;
+    /* An RGB color key can match several unrelated palette indices. A texture
+       that needs keying or a changing palette uses the original RGB path. */
+    if (t->indexed8 && (paletteChanged || !key_disabled())) {
+        end_scene();
+        if (!bind_texture_handle(0)) { textureDirty=TRUE; return; }
+        drop_gpu(t);
+        t->preferRGB=TRUE;
+    }
+    if (!t->uploaded || paletteChanged) {
+        BOOL ready=FALSE;
+        if (t->format==PAL8 && indexedFormat.dwSize && palettes[slot].id &&
+            !t->preferRGB && (t->indexed8 || !t->surface) && key_disabled()) {
+            IDirectDrawPalette *palette=native_palette();
+            ready=palette && upload(t,&indexedFormat,palette);
+            if (!ready) t->preferRGB=TRUE;
+        }
+        if (!ready && !upload(t,fmt,NULL)) { state(D3DRENDERSTATE_TEXTUREHANDLE,0); return; }
+    }
+    if (t->indexed8) {
+        if (bind_texture_handle(t->handle)) return;
+        end_scene();
+        if (!bind_texture_handle(0)) { textureDirty=TRUE; return; }
+        drop_gpu(t);
+        t->preferRGB=TRUE;
+        if (!upload(t,fmt,NULL)) return;
     }
     if (!t->keyed || r.key!=t->lastKey) {
-        const DDPIXELFORMAT *fmt=choose_format(t->format);
         DWORD pixel=pack(fmt,r.key)&~fmt->dwRGBAlphaBitMask;
         DDCOLORKEY ck={pixel,pixel};
         flush();
@@ -315,6 +453,7 @@ int API engineSelectTexture(Texture *t)
     BOOL textured=t!=NULL;
     if (selected!=t) {
         selected=t;
+        blankTexture=t && t->source==blankPixels && formats[1].dwRGBAlphaBitMask;
         textureDirty=TRUE;
         if (t) {
             r.uvScaleX=t->scaleU; r.uvScaleY=t->scaleV;
@@ -329,6 +468,12 @@ int API engineSelectTexture(Texture *t)
         state(D3DRENDERSTATE_TEXTUREMAPBLEND,alpha?D3DTBLEND_MODULATEALPHA:D3DTBLEND_MODULATE);
     }
     return 1;
+}
+
+void API effectKeyEnabled(BOOL on)
+{
+    state(D3DRENDERSTATE_COLORKEYENABLE,!!on);
+    if (on && selected && selected->indexed8) textureDirty=TRUE;
 }
 
 void API effectKeyColor(DWORD color)

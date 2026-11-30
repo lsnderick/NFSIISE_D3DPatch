@@ -28,7 +28,7 @@ void framebuffer_start(void)
 {
     if (r.width==r.logicalWidth && r.height==r.logicalHeight) return;
     size_t n=r.logicalWidth+1;
-    lock.xEdges=alloc_bytes((n+r.logicalHeight+1)*sizeof(WORD));
+    lock.xEdges=alloc_pixels((n+r.logicalHeight+1)*sizeof(WORD));
     if (!lock.xEdges) return;
     lock.yEdges=lock.xEdges+n;
     for (DWORD x=0;x<=r.logicalWidth;++x) lock.xEdges[x]=boundary(x,r.width,r.logicalWidth);
@@ -60,10 +60,14 @@ static void region(BOOL write, WORD *pixels, int stride, DWORD x, DWORD y, DWORD
         }
         int top=lock.yEdges?lock.yEdges[y+row]:boundary(y+row,r.height,r.logicalHeight);
         int bottom=lock.yEdges?lock.yEdges[y+row+1]:boundary(y+row+1,r.height,r.logicalHeight);
+        /* During downscaling the last logical row or column can map just
+           beyond the surface. Empty write spans have no physical pixels. */
+        if (write && top==bottom) continue;
+        if (top==(int)r.height) --top;
         WORD *dst=(WORD *)(origin+top*lock.d.lPitch);
         for (DWORD col=0;col<w;++col) {
             int left=lock.xEdges?lock.xEdges[x+col]:boundary(x+col,r.width,r.logicalWidth);
-            if (!write) { line[col]=to565(dst[left]); continue; }
+            if (!write) { line[col]=to565(dst[left==(int)r.width?left-1:left]); continue; }
             if (original && original[col]==line[col]) continue;
             int right=lock.xEdges?lock.xEdges[x+col+1]:boundary(x+col+1,r.width,r.logicalWidth);
             WORD color=from565(line[col]);
@@ -112,8 +116,8 @@ GameLock *API engineLock(void)
         info->pitch=lock.d.lPitch;
     } else {
         size_t bytes=r.logicalWidth*r.logicalHeight*2;
-        if (!lock.shadow) lock.shadow=alloc_bytes(bytes);
-        if (!lock.before) lock.before=alloc_bytes(bytes);
+        if (!lock.shadow) lock.shadow=alloc_pixels(bytes);
+        if (!lock.before) lock.before=alloc_pixels(bytes);
         if (!lock.shadow || !lock.before) { unlock_surface(); return NULL; }
         region(FALSE,lock.shadow,r.logicalWidth*2,0,0,r.logicalWidth,r.logicalHeight,NULL);
         memcpy(lock.before,lock.shadow,bytes);

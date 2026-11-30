@@ -298,11 +298,39 @@ void API engineTriangle(const EngineVertex *a, const EngineVertex *b, const Engi
     } else if (!(p.outside&q.outside&s.outside)) clipped_triangle(&p,&q,&s,outside);
 }
 
+/* Preserve earlier ordinary triangles when an indexed primitive joins the
+   batch. A driver may switch to ordinary draws during the capacity flush. */
+static BOOL reserve_indexed(unsigned vertices, unsigned addedIndices)
+{
+    if (textureDirty) texture_bind();
+    if (topology!=D3DPT_TRIANGLELIST || count+vertices>BATCH_SIZE ||
+        indexCount+addedIndices>3*BATCH_SIZE) flush();
+    if (r.noIndexed) return FALSE;
+    topology=D3DPT_TRIANGLELIST;
+    if (!indexCount)
+        for (unsigned i=0;i<count;++i) indices[indexCount++]=(WORD)i;
+    return TRUE;
+}
+
 void API engineQuad(const EngineVertex *a, const EngineVertex *b,
                     const EngineVertex *c, const EngineVertex *d)
 {
-    if (!r.device) return;
+    if (!r.device || (blankTexture && rejects_zero_alpha())) return;
     Corner p=corner(a),q=corner(b),s=corner(c),t=corner(d);
+    if (!(p.outside|q.outside|s.outside|t.outside) && !r.noIndexed && reserve_indexed(4,6)) {
+        WORD first=(WORD)count;
+        prepare_vertex(&batch[count++],&p);
+        prepare_vertex(&batch[count++],&q);
+        prepare_vertex(&batch[count++],&s);
+        prepare_vertex(&batch[count++],&t);
+        indices[indexCount++]=first;
+        indices[indexCount++]=first+1;
+        indices[indexCount++]=first+2;
+        indices[indexCount++]=first;
+        indices[indexCount++]=first+2;
+        indices[indexCount++]=first+3;
+        return;
+    }
     triangle(&p,&q,&s); triangle(&p,&s,&t);
 }
 
@@ -328,18 +356,10 @@ static WORD shared_index(Corner *c)
 
 static void shared_triangle(Corner *a, Corner *b, Corner *c)
 {
-    if (a->outside || b->outside || c->outside || r.noIndexed) {
+    if (a->outside || b->outside || c->outside || r.noIndexed || !reserve_indexed(3,3)) {
         triangle(a,b,c);
         return;
     }
-    if (textureDirty) texture_bind();
-    if (topology!=D3DPT_TRIANGLELIST || count+3>BATCH_SIZE || indexCount+3>3*BATCH_SIZE)
-        flush();
-    if (r.noIndexed) { triangle(a,b,c); return; }
-    topology=D3DPT_TRIANGLELIST;
-    /* Keep preceding ordinary triangles in the same draw and in order. */
-    if (!indexCount)
-        for (unsigned i=0;i<count;++i) indices[indexCount++]=(WORD)i;
     indices[indexCount++]=shared_index(a);
     indices[indexCount++]=shared_index(b);
     indices[indexCount++]=shared_index(c);
@@ -544,7 +564,6 @@ void API effectAlpha(void)  { blend(D3DBLEND_SRCALPHA,D3DBLEND_INVSRCALPHA); }
 void API effectAdd(void)    { blend(D3DBLEND_SRCALPHA,D3DBLEND_ONE); }
 void API effectDarken(void) { blend(D3DBLEND_ZERO,D3DBLEND_INVSRCALPHA); }
 
-void API effectKeyEnabled(BOOL on) { state(D3DRENDERSTATE_COLORKEYENABLE,!!on); }
 void API effectFogColor(DWORD color)
 {
     fogColor=color;
@@ -591,9 +610,9 @@ int API engineState(unsigned setting, DWORD value)
         break;
     case 10:
         if (value>2) return 0;
+        state(D3DRENDERSTATE_ZENABLE,!!value);
         if (value) {
             r.depthMode=value;
-            state(D3DRENDERSTATE_ZENABLE,TRUE);
             r.clearDepth=65535;
         }
         state(D3DRENDERSTATE_ZFUNC,value?D3DCMP_LESSEQUAL:D3DCMP_ALWAYS);

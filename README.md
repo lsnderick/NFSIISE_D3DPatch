@@ -44,11 +44,13 @@ The renderer targets a first-generation Pentium, Windows 95/98/XP and a Direct3D
 
 ## Rendering
 
-The hardware renderer consumes the game’s own display, state, texture, framebuffer and geometry requests. It selects the Direct3D HAL on the default display adapter. Material effects select their Direct3D blend and addressing states directly. Textures have per-image handles, and framebuffer locks return the game’s pixel pointer and pitch directly from the active surface when its format and size match.
+The hardware renderer consumes the game’s own display, state, texture, framebuffer and geometry requests. It selects the Direct3D HAL on the default display adapter. Material effects select their Direct3D blend and addressing states directly. The game can lock the active surface directly when its logical resolution and RGB565 layout match the display. Scaled video modes and RGB555 displays use a logical RGB565 buffer for these locks.
 
-The game submits its screen-space vertices directly to the built-in renderer. The renderer keeps the engine's packed vertex colors and prepares texture coordinates once for shared vertices inside the viewport. Triangle fans and strips of six or more triangles, including quad strips, can share vertices through 16-bit indices. At a viewport edge the renderer interpolates clipped vertices with perspective correction. Draws are batched in their original order. If a driver rejects an indexed draw, the renderer can submit the same triangles through `DrawPrimitive`.
+The game submits its screen-space vertices directly to the built-in renderer. The renderer keeps the engine's packed vertex colors and prepares texture coordinates once for shared vertices inside the viewport. An unclipped quad uses four vertices and six 16-bit indices. Triangle fans and strips of six or more triangles, including quad strips, also share vertices through indices. At a viewport edge the renderer interpolates clipped vertices with perspective correction. Draws are batched in their original order. If a driver rejects an indexed draw, the renderer can submit the same triangles through `DrawPrimitive`.
 
-Each draw uses up to one texture. The hardware driver controls how its physical texture units execute the draw. The renderer uploads the highest-detail texture level in a driver-supported format. The renderer retains up to 2 MiB of source image data in system memory for updates and recovery after surface loss. DirectDraw allocates the video surfaces independently. Fog uses the latest curve supplied by the game. On cards without vertex fog, the renderer blends fog into the vertex colors.
+Each draw uses up to one texture. The hardware driver controls how its physical texture units execute the draw. The renderer selects texture formats when opening the display and uploads the highest-detail texture level. Matching 16-bit textures go directly to the surface. On drivers that accept 8-bit paletted textures, eligible images keep their original indices and share a DirectDraw palette. RGB color keys, a changing palette or a driver limitation can require an RGB upload. A square-only device can also require an image to be resized during upload.
+
+Blank 32×32 transparent menu tiles share one source image and one hardware texture. When the active alpha test would reject every pixel, the renderer skips the blank quad. The renderer retains up to 2 MiB of source image data in system memory for updates and recovery after surface loss. DirectDraw allocates the video surfaces independently. Fog uses the latest curve supplied by the game. On cards without vertex fog, the renderer blends fog into the vertex colors.
 
 ## Building from source
 
@@ -68,6 +70,8 @@ python tools/make_exe.py /path/to/NFS2SEA.EXE build/NFS2SED3D.EXE
 python tests/check_image.py /path/to/NFS2SEA.EXE build/NFS2SED3D.EXE
 ```
 
+The optional blank-tile regression test runs the compiled renderer with synthetic pixels. Install the Python package `unicorn` on the development computer and run `python tests/check_blank_tiles.py`.
+
 ### NFS III renderer reference
 
-The NFS III `D3DA.DLL` triangle-fan routine (RVA `0x1414`) builds 16-bit indices and submits a triangle list to `IDirect3DDevice2::DrawIndexedPrimitive`. NFS II's built-in renderer uses this technique with its own vertex format, clipping and material states. For example, an unclipped strip of 64 triangles needs 66 transformed vertices and 192 indices, totaling 2,496 bytes of submitted geometry. Expanding the same strip to 192 vertices takes 6,144 bytes. The frame-rate impact depends on the card, driver and scene.
+The NFS III `D3DA.DLL` quad routine (RVA `0x4980`) stores four vertices and six indices. Its texture allocator looks up a driver format by source format, and its upload routine supports DirectDraw palettes. Its triangle-fan routine (RVA `0x1414`) builds 16-bit indices and submits a triangle list to `IDirect3DDevice2::DrawIndexedPrimitive`. NFS II's built-in renderer uses this technique with its own vertex format, clipping and material states. For example, an unclipped strip of 64 triangles needs 66 transformed vertices and 192 indices, totaling 2,496 bytes of submitted geometry. Expanding the same strip to 192 vertices takes 6,144 bytes. The frame-rate impact depends on the card, driver and scene.

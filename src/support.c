@@ -3,6 +3,9 @@
 void *memcpy(void *dst, const void *src, size_t n)
 {
     void *result = dst;
+    size_t words=n/4;
+    __asm__ volatile("rep movsl" : "+D"(dst), "+S"(src), "+c"(words) : : "memory");
+    n&=3;
     __asm__ volatile("rep movsb" : "+D"(dst), "+S"(src), "+c"(n) : : "memory");
     return result;
 }
@@ -26,6 +29,7 @@ int memcmp(const void *a, const void *b, size_t n)
 }
 
 void *alloc_bytes(size_t size) { return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size); }
+void *alloc_pixels(size_t size) { return HeapAlloc(GetProcessHeap(), 0, size); }
 void free_bytes(void *p) { if (p) HeapFree(GetProcessHeap(), 0, p); }
 
 /* The game tests a byte count on the working drive before opening its save files. */

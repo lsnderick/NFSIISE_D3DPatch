@@ -29,10 +29,25 @@ BOOL culls_clockwise(void)
     return valid[D3DRENDERSTATE_CULLMODE] && states[D3DRENDERSTATE_CULLMODE] == D3DCULL_CW;
 }
 
-BOOL unbind_for_eviction(void)
+BOOL key_disabled(void)
 {
-    state(D3DRENDERSTATE_TEXTUREHANDLE, 0);
-    return valid[D3DRENDERSTATE_TEXTUREHANDLE] && states[D3DRENDERSTATE_TEXTUREHANDLE] == 0;
+    return valid[D3DRENDERSTATE_COLORKEYENABLE] && !states[D3DRENDERSTATE_COLORKEYENABLE];
+}
+
+/* With this blend mode, a zero-alpha texel produces zero fragment alpha.
+   Only discard geometry when the driver accepted the corresponding states. */
+BOOL rejects_zero_alpha(void)
+{
+    return (r.caps.dpcTriCaps.dwAlphaCmpCaps & D3DPCMPCAPS_GREATER) &&
+           valid[D3DRENDERSTATE_ALPHATESTENABLE] && states[D3DRENDERSTATE_ALPHATESTENABLE] &&
+           valid[D3DRENDERSTATE_ALPHAFUNC] && states[D3DRENDERSTATE_ALPHAFUNC]==D3DCMP_GREATER &&
+           valid[D3DRENDERSTATE_TEXTUREMAPBLEND] && states[D3DRENDERSTATE_TEXTUREMAPBLEND]==D3DTBLEND_MODULATEALPHA;
+}
+
+BOOL bind_texture_handle(D3DTEXTUREHANDLE handle)
+{
+    state(D3DRENDERSTATE_TEXTUREHANDLE, handle);
+    return valid[D3DRENDERSTATE_TEXTUREHANDLE] && states[D3DRENDERSTATE_TEXTUREHANDLE] == handle;
 }
 
 static BYTE *retail_image(void)
