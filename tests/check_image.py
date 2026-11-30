@@ -81,6 +81,24 @@ def check(original, linked, renderer):
         assert image[setup+14:setup+28] == image[0xc629:0xc637]
         assert relative_target(image, setup+28) == relative_target(image, 0xc637) == 0xb6b4
         assert image[setup+33:setup+35] == b"\x61\xc3"
+        # The Location menu links identify its three children in display order.
+        # Only the Track Info path also matches when the destination differs.
+        location = address + 0xd090c
+        options = struct.unpack_from("<3I", image, 0xd090c + 20)
+        info, records_menu, stats = (struct.unpack_from("<I", image, p-address+4)[0] for p in options)
+        assert image[0xc229:0xc22e] == b"\xa1" + struct.pack("<I", address + 0xd0348)
+        pos = relative_target(image, 0xc22e)
+        expected = (b"\x3d" + struct.pack("<I", info) + b"\x75\x01\xc3"
+                    + b"\x81\xfe" + struct.pack("<I", location) + b"\x74\x01\xc3"
+                    + b"\x3d" + struct.pack("<I", records_menu) + b"\x75\x01\xc3"
+                    + b"\x3d" + struct.pack("<I", stats) + b"\xc3")
+        assert image[pos:pos+len(expected)] == expected
+        assert image[0xc233:0xc235] == b"\x75\x19"
+        assert image[0xc235:0xc23a] == b"\xba" + struct.pack("<I", address + 0xc6530)
+        assert image[0xc6530:0xc6535] == b"blk6\0"
+        assert relative_target(image, 0xc23f) == 0x81324
+        assert image[0xc244:0xc249] == b"\xba\x01\0\0\0"
+        assert relative_target(image, 0xc249) == relative_target(image, 0xc224) == 0x26770
         # Both pause descriptors must be detached before their retail destructor
         # runs. Each conditional branch skips exactly one call for a null slot.
         pos = 0x26d24

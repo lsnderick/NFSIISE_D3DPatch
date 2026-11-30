@@ -151,6 +151,35 @@ def bind_engine(game, out, symbols, relocs):
     relocs.add(setup + 7 - base)
     replace(menu_init, menu_init + 5, call_address(menu_init, setup))
 
+    # The fade and slide both read the world map from background layer 1.
+    # Reuse the Track Info upload when returning to Location from Records or
+    # Personal Statistics. Statistics can also lead back to a different menu.
+    check = 0x4c3330
+    site = 0x40c229
+    previous = 0x4d0348
+    track_info, records, statistics = 0x4d075c, 0x4d0830, 0x4d0710
+    # EAX is assigned on both paths of the existing JNE after this call.
+    replace(site, site + 10, b"\xa1" + struct.pack("<I", previous) + call_address(site + 5, check))
+    relocs.add(site + 1 - base)
+    # Return with ZF set for Track Info, or for either other child when the
+    # destination in ESI is Location. The caller retains its original JNE.
+    code = bytearray()
+    operands = []
+    for compare, menu, continue_if in (
+            (b"\x3d", track_info, 0x75), (b"\x81\xfe", location, 0x74),
+            (b"\x3d", records, 0x75), (b"\x3d", statistics, None)):
+        code.extend(compare)
+        operands.append(len(code))
+        code.extend(struct.pack("<I", menu))
+        if continue_if is not None:
+            # Jump over RET to continue testing when this case is undecided.
+            code.extend((continue_if, 1, 0xc3))
+    code.append(0xc3)
+    if any(out[offset(check):offset(check) + len(code)]):
+        raise ValueError("Unexpected data in the menu background check padding.")
+    replace(check, check + len(code), code)
+    relocs.update(check + operand - base for operand in operands)
+
     # The Watcom free-space predicate takes the requested byte count in EAX.
     prefix = b"\x51\x52\x50"
     replace(0x405c70, 0x405cd2, prefix + call(0x405c73, "engineHasDiskSpace@4") + b"\x5a\x59\xc3")
