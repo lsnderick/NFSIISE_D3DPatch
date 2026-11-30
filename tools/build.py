@@ -37,6 +37,8 @@ def main():
                         "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-fno-stack-protector", "-fno-builtin", "-Wall", "-Wextra",
                         "-Werror", "-c", str(src), "-o", str(obj)], check=True)
         objects.append(obj)
+    icon = BUILD / "game.res"
+    subprocess.run([args.zig, "rc", "--", "game.rc", str(icon)], cwd=ROOT/"assets", check=True)
     libs = []
     for name, symbols in IMPORTS.items():
         definition = BUILD / (name + ".def")
@@ -48,7 +50,7 @@ def main():
     subprocess.run([args.zig, "lld-link", "/dll", "/noentry", "/machine:x86", "/osversion:4.0",
                     "/subsystem:windows,4.0", "/timestamp:0", "/nodefaultlib", "/safeseh:no",
                     "/map:" + str(BUILD / "renderer.map"), "/opt:ref", "/opt:icf", "/out:" + str(BUILD / "renderer.pe"),
-                    "/def:" + str(ROOT / "src/renderer.def"), *objects, *libs], check=True)
+                    "/def:" + str(ROOT / "src/renderer.def"), *objects, icon, *libs], check=True)
 
 
 if __name__ == "__main__":

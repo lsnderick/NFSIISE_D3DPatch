@@ -384,7 +384,16 @@ def convert(data, module):
         if flags & 0x40:
             init_size += raw_size
 
-    names = {b".text": b".d3dcode", b".data": b".d3ddata", b".rdata": b".d3dro"}
+    # Resource directory offsets are relative to the root, but each leaf
+    # contains an image RVA that moves with the renderer.
+    resources = native.OPTIONAL_HEADER.DATA_DIRECTORY[2]
+    for kind in native.DIRECTORY_ENTRY_RESOURCE.entries:
+        for item in kind.directory.entries:
+            for language in item.directory.entries:
+                leaf = language.data.struct
+                put32(image, leaf.get_file_offset(), leaf.OffsetToData + shift)
+
+    names = {b".rsrc": b".rsrc", b".text": b".d3dcode", b".data": b".d3ddata", b".rdata": b".d3dro"}
     for s in native.sections:
         name = s.Name.rstrip(b"\0")
         if name == b".reloc":
@@ -398,7 +407,8 @@ def convert(data, module):
     reloc_data = pack_fixups(relocs)
     section(b".reloc", reloc_rva, reloc_data, len(reloc_data), 0x42000040)
 
-    for index, rva, size in [(1, imports_rva, len(descriptors)), (5, reloc_rva, len(reloc_data))]:
+    for index, rva, size in [(1, imports_rva, len(descriptors)),
+                             (2, resources.VirtualAddress + shift, resources.Size), (5, reloc_rva, len(reloc_data))]:
         struct.pack_into("<II", out, header.DATA_DIRECTORY[index].get_file_offset(), rva, size)
     for field, value in [("SizeOfImage", next_rva), ("SizeOfCode", code_size),
                          ("SizeOfInitializedData", init_size), ("CheckSum", 0)]:
