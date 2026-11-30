@@ -1,5 +1,7 @@
 LIBRARY NFS2D3D
 EXPORTS
+    "_engineHasDiskSpace@4"="_engineHasDiskSpace@4"
+    "_engineHudLine@8"="_engineHudLine@8"
     "_engineExceptionFilter@4"="_engineExceptionFilter@4"
     "_engineProbe@0"="_engineProbe@0"
     "_engineInit@0"="_engineInit@0"

@@ -51,6 +51,8 @@ def check(original, linked, renderer):
     relocations = [entry.rva for block in game.DIRECTORY_ENTRY_BASERELOC
                    for entry in block.entries if entry.type == 3]
     calls = {
+        "engineHasDiskSpace@4": (0x5c73,),
+        "engineHudLine@8": (0x28da5,),
         "engineState@8": (0x26c43, 0x26eea),
         "engineStepBrightness@8": (0x26e38,),
         "engineBrightnessLevel@4": (0xfd72,),

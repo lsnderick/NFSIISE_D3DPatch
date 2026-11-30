@@ -9,7 +9,9 @@
 3. Click **Generate**. The patcher verifies the original and creates `NFS2SED3D.EXE` and `NFS2SED3D.INI` alongside it. Your original executable stays available.
 4. Insert the game CD and run `NFS2SED3D.EXE`. If you create a shortcut, set its working directory to the game folder.
 
-The patcher keeps an existing `NFS2SED3D.INI`. When upgrading from a build with `NFS2D3D.INI`, it copies your settings to the new filename if needed. Generating again recognizes an identical output EXE. If a different `NFS2SED3D.EXE` already exists, rename it before generating. The patcher requires write access to the selected folder.
+The patcher keeps an existing `NFS2SED3D.INI`. Generating again recognizes an identical output EXE. If a different `NFS2SED3D.EXE` already exists, rename it before generating. The patcher requires write access to the selected folder.
+
+In-game settings and track records use the game’s original save files. The Direct3D executable checks available disk space before saving, including on drives with more than 2 GiB free.
 
 ## Display settings
 
@@ -23,7 +25,7 @@ The default is 640×480. Set `Width` under `[Display]` in `NFS2SED3D.INI` and re
 | 1280 | 1280×960 |
 | 1600 | 1600×1200 |
 
-The card and driver must support the selected 16-bit display mode and a 16-bit depth buffer. If opening a higher mode fails, the renderer retries at 640×480. The two color buffers and depth buffer alone need about 1.76 MiB at 640×480 and 10.99 MiB at 1600×1200, before textures and driver overhead. Some menus and videos use fixed-resolution source images.
+The card and driver must support the selected 16-bit display mode and a 16-bit depth buffer. If opening a higher mode fails, the renderer retries at 640×480. The two color buffers and depth buffer alone need about 1.76 MiB at 640×480 and 10.99 MiB at 1600×1200, before textures and driver overhead. The rotating track map scales its line width with the selected resolution. Some menus and videos use fixed-resolution source images.
 
 If graphics initialization fails, the error dialog identifies the operation. `NFS2D3D.LOG` in the working directory records the graphics error code, including a higher-mode failure before a successful 640×480 fallback.
 

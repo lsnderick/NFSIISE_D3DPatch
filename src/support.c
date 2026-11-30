@@ -28,6 +28,26 @@ int memcmp(const void *a, const void *b, size_t n)
 void *alloc_bytes(size_t size) { return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size); }
 void free_bytes(void *p) { if (p) HeapFree(GetProcessHeap(), 0, p); }
 
+/* The game tests a byte count on the working drive before opening its save files. */
+BOOL API engineHasDiskSpace(DWORD required)
+{
+    typedef BOOL (WINAPI *FreeSpaceEx)(LPCSTR, PULARGE_INTEGER, PULARGE_INTEGER, PULARGE_INTEGER);
+    HMODULE kernel = GetModuleHandleA("KERNEL32.DLL");
+    FreeSpaceEx query = kernel ? (FreeSpaceEx)GetProcAddress(kernel, "GetDiskFreeSpaceExA") : NULL;
+    ULARGE_INTEGER available;
+    if (query && query(NULL, &available, NULL, NULL))
+        return available.HighPart != 0 || available.LowPart >= required;
+
+    /* First-release Windows 95 provides the cluster-based query. Round the
+       request up to whole sectors so even the intermediate product fits. */
+    DWORD sectorsPerCluster, bytesPerSector, freeClusters, totalClusters;
+    if (!GetDiskFreeSpaceA(NULL, &sectorsPerCluster, &bytesPerSector, &freeClusters, &totalClusters)
+        || !bytesPerSector || !sectorsPerCluster)
+        return FALSE;
+    DWORD neededSectors = required / bytesPerSector + (required % bytesPerSector != 0);
+    return (ULONGLONG)freeClusters * sectorsPerCluster >= neededSectors;
+}
+
 float pow2f_x87(float x)
 {
     float result;

@@ -24,6 +24,11 @@ void state(D3DRENDERSTATETYPE which, DWORD value)
     } else diag("SetRenderState", hr);
 }
 
+BOOL culls_clockwise(void)
+{
+    return valid[D3DRENDERSTATE_CULLMODE] && states[D3DRENDERSTATE_CULLMODE] == D3DCULL_CW;
+}
+
 BOOL unbind_for_eviction(void)
 {
     state(D3DRENDERSTATE_TEXTUREHANDLE, 0);

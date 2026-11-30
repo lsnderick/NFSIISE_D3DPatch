@@ -112,11 +112,16 @@ static unsigned outcode(ScreenCoord x, ScreenCoord y)
            ((y.bits<clipBounds[2])<<2) | ((y.bits>clipBounds[3])<<3);
 }
 
-static Corner corner(const EngineVertex *v)
+static Corner corner_at(const EngineVertex *v, float xpos, float ypos)
 {
-    ScreenCoord x={.f=v->x+SNAP}, y={.f=v->y+SNAP};
+    ScreenCoord x={.f=xpos+SNAP}, y={.f=ypos+SNAP};
     Corner c={v,x,y,outcode(x,y),0,0};
     return c;
+}
+
+static Corner corner(const EngineVertex *v)
+{
+    return corner_at(v, v->x, v->y);
 }
 
 static unsigned q_bits(float q)
@@ -402,6 +407,50 @@ void API engineLine(const EngineVertex *a, const EngineVertex *b)
     if (!r.device) return;
     Corner p=corner(a),q=corner(b);
     line(&p,&q);
+}
+
+/* The flat HUD draws in logical pixels. The course map places four of these
+   strokes side by side. A hardware line stays one *display* pixel wide. */
+void API engineHudLine(const EngineVertex *a, const EngineVertex *b)
+{
+    if (r.scaleX == 1.0f && r.scaleY == 1.0f) {
+        engineLine(a, b);
+        return;
+    }
+
+    if (!r.device) return;
+    if (a->x > b->x || (a->x == b->x && a->y > b->y)) {
+        const EngineVertex *swap = a;
+        a = b;
+        b = swap;
+    }
+
+    /* Sweep a logical pixel square from endpoint to endpoint. The square
+       caps also keep adjacent strokes joined through bends in the route. */
+    BOOL rising = b->y < a->y;
+    float topA = a->y + (rising ? 1 : 0), bottomA = a->y + (rising ? 0 : 1);
+    float topB = b->y + (rising ? 1 : 0), bottomB = b->y + (rising ? 0 : 1);
+    Corner polygon[6];
+    unsigned n = 0;
+    polygon[n++] = corner_at(a, a->x, topA);
+    if (a->x == b->x || a->y == b->y) {
+        /* The swept shape is an axis-aligned rectangle. */
+        polygon[n++] = corner_at(a, b->x + 1, topA);
+        polygon[n++] = corner_at(b, b->x + 1, bottomB);
+        polygon[n++] = corner_at(b, a->x, bottomB);
+    } else {
+        polygon[n++] = corner_at(a, a->x + 1, topA);
+        polygon[n++] = corner_at(b, b->x + 1, topB);
+        polygon[n++] = corner_at(b, b->x + 1, bottomB);
+        polygon[n++] = corner_at(b, b->x, bottomB);
+        polygon[n++] = corner_at(a, a->x, bottomA);
+    }
+    /* Reflect the winding when needed without changing the driver's state. */
+    BOOL reverse = rising != culls_clockwise();
+    for (unsigned i = 1; i + 1 < n; ++i) {
+        if (reverse) triangle(polygon, &polygon[i+1], &polygon[i]);
+        else triangle(polygon, &polygon[i], &polygon[i+1]);
+    }
 }
 
 void API engineLineList(int n, const EngineVertex *base, const DWORD *idx)

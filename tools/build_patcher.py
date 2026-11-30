@@ -17,7 +17,7 @@ IMPORTS = {
     "kernel32": """GetModuleHandleA@4 ExitProcess@4 CreateFileA@28 ReadFile@20 WriteFile@20
         CloseHandle@4 GetFileSize@8 GetFileAttributesA@4 GetFullPathNameA@16 GetCurrentDirectoryA@8
         CreateFileMappingA@24 MapViewOfFile@20 UnmapViewOfFile@4 GetTempFileNameA@16
-        MoveFileA@8 CopyFileA@12 DeleteFileA@4 FlushFileBuffers@4 GetLastError@0
+        MoveFileA@8 DeleteFileA@4 FlushFileBuffers@4 GetLastError@0
         lstrlenA@4 lstrcpyA@8 lstrcatA@8""",
     "user32": """DialogBoxParamA@20 EndDialog@8 GetDlgItemTextA@16 SetDlgItemTextA@12
         SendDlgItemMessageA@20 MessageBoxA@16""",

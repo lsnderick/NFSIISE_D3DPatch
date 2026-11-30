@@ -145,21 +145,15 @@ static BOOL regular_file(const char *path)
 
 static BOOL ensure_ini(const char *folder)
 {
-    char path[MAX_PATH], old[MAX_PATH], temp[MAX_PATH];
+    char path[MAX_PATH], temp[MAX_PATH];
     join(path, folder, "NFS2SED3D.INI");
     if (regular_file(path)) return TRUE;
     if (!GetTempFileNameA(folder, "nfs", 0, temp)) return FALSE;
-    join(old, folder, "NFS2D3D.INI");
-    BOOL ok;
-    if (regular_file(old)) {
-        ok = CopyFileA(old, temp, FALSE);
-    } else {
-        HANDLE f = CreateFileA(temp, GENERIC_WRITE, 0, NULL, TRUNCATE_EXISTING, 0, NULL);
-        ok = f != INVALID_HANDLE_VALUE;
-        if (ok) {
-            ok = write_all(f, defaultIni, sizeof(defaultIni)) && FlushFileBuffers(f);
-            CloseHandle(f);
-        }
+    HANDLE f = CreateFileA(temp, GENERIC_WRITE, 0, NULL, TRUNCATE_EXISTING, 0, NULL);
+    BOOL ok = f != INVALID_HANDLE_VALUE;
+    if (ok) {
+        ok = write_all(f, defaultIni, sizeof(defaultIni)) && FlushFileBuffers(f);
+        CloseHandle(f);
     }
     if (ok) ok = MoveFileA(temp, path);
     if (!ok) DeleteFileA(temp);

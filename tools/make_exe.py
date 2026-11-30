@@ -126,6 +126,12 @@ def bind_engine(game, out, symbols, relocs):
             code+=jump(start+len(code),resume)
         replace(start,end,code,0x90)
 
+    # The Watcom free-space predicate takes the requested byte count in EAX.
+    prefix = b"\x51\x52\x50"
+    replace(0x405c70, 0x405cd2, prefix + call(0x405c73, "engineHasDiskSpace@4") + b"\x5a\x59\xc3")
+    # Flat-color HUD lines include the four offset strokes of the course map.
+    invoke(0x428da5, 0x428dab, "engineHudLine@8")
+
     # Keep the installed DirectX version check and its output field.
     replace(0x42e99d,0x42e9bb,b"\x89\x54\x24\x48\xeb\x18")
     # Remove calls to the effects DLL initializer and destructor.
