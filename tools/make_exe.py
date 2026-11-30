@@ -180,6 +180,27 @@ def bind_engine(game, out, symbols, relocs):
     replace(check, check + len(code), code)
     relocs.update(check + operand - base for operand in operands)
 
+    # Track Info allocates the two 20 x 15 menu layers before its opening
+    # fade. Their tile handles already exist, but neither layer has an image
+    # until the game uploads 'sldr' and 'back'. The retail uploader records
+    # the source pointer for each layer and setup clears both pointers.
+    # Check once per layer, before either grid routine touches the handles.
+    layer_sources = 0x4e9344
+    for draw, guard, frame_size, stack_args in (
+            (0x426050, 0x4c3360, 0x28, 4), (0x426190, 0x4c3380, 0x40, 12)):
+        prologue = bytes((0x56, 0x57, 0x55, 0x83, 0xec, frame_size))
+        if out[offset(draw):offset(draw)+len(prologue)] != prologue:
+            raise ValueError(f"Unexpected menu grid prologue at {draw:x}.")
+        code = bytearray(b"\x83\x3c\x85" + struct.pack("<I", layer_sources) + b"\x00")
+        code += b"\x75\x03\xc2" + struct.pack("<H", stack_args)  # empty layer: return
+        code += prologue
+        code += jump(guard + len(code), draw + len(prologue))
+        if any(out[offset(guard):offset(guard)+len(code)]):
+            raise ValueError(f"Unexpected data in menu grid padding at {guard:x}.")
+        replace(guard, guard + len(code), code)
+        relocs.add(guard + 3 - base)
+        replace(draw, draw + len(prologue), jump(draw, guard), 0x90)
+
     # The Watcom free-space predicate takes the requested byte count in EAX.
     prefix = b"\x51\x52\x50"
     replace(0x405c70, 0x405cd2, prefix + call(0x405c73, "engineHasDiskSpace@4") + b"\x5a\x59\xc3")

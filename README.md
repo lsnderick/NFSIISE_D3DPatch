@@ -70,7 +70,7 @@ python tools/make_exe.py /path/to/NFS2SEA.EXE build/NFS2SED3D.EXE
 python tests/check_image.py /path/to/NFS2SEA.EXE build/NFS2SED3D.EXE
 ```
 
-The optional blank-tile regression test runs the compiled renderer with synthetic pixels. Install the Python package `unicorn` on the development computer and run `python tests/check_blank_tiles.py`.
+For the optional rendering tests, install the Python package `unicorn` on the development computer. Run `python tests/check_blank_tiles.py` to check texture sharing and updates. Run `python tests/check_track_info.py build/NFS2SED3D.EXE` to check the Track Info transition and the return to Location.
 
 ### NFS III renderer reference
 
