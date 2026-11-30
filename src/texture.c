@@ -133,7 +133,7 @@ Texture *API engineUpdateTexture(Texture *t,const void *pixels,const DWORD *pale
     if (t && pixels) {
         if (t->uploaded) flush();
         if (!t->source) t->source=alloc_bytes(t->bytes);
-        if (!t->source) { diag("Texture backing",E_OUTOFMEMORY); return NULL; }
+        if (!t->source) return NULL;
         memcpy(t->source,pixels,t->bytes);
         t->uploaded=FALSE;
         if (selected==t) textureDirty=TRUE;
@@ -215,7 +215,7 @@ static HRESULT load_from_system_memory(IDirectDrawSurface *dest, IDirectDrawSurf
 static BOOL upload(Texture *t)
 {
     const DDPIXELFORMAT *fmt=choose_format(t->format);
-    if (!fmt) { diag("No RGB texture format",DDERR_INVALIDPIXELFORMAT); return FALSE; }
+    if (!fmt) return FALSE;
     int w=t->width,h=t->height;
     if (r.caps.dpcTriCaps.dwTextureCaps&D3DPTEXTURECAPS_SQUAREONLY) w=h=w>h?w:h;
     w=texture_size(w,r.caps.dwMinTextureWidth,r.caps.dwMaxTextureWidth);
@@ -231,7 +231,7 @@ static BOOL upload(Texture *t)
         do {
             hr=IDirectDraw2_CreateSurface(r.dd,&d,&t->surface,NULL);
         } while ((hr==DDERR_OUTOFVIDEOMEMORY || hr==E_OUTOFMEMORY) && evict(t));
-        if (FAILED(hr)) { diag("Texture surface",hr); return FALSE; }
+        if (FAILED(hr)) return FALSE;
     }
     IDirectDrawSurface *staging=NULL, *writable=t->surface;
     DDSURFACEDESC locked={0};
@@ -252,7 +252,6 @@ static BOOL upload(Texture *t)
         }
         if (FAILED(hr)) {
             DROP(staging);
-            diag("Texture upload surface",hr);
             drop_gpu(t);
             return FALSE;
         }
@@ -279,13 +278,13 @@ static BOOL upload(Texture *t)
         if (SUCCEEDED(hr)) t->requiresStaging=TRUE;
     }
     DROP(staging);
-    if (FAILED(hr)) { diag("Texture upload",hr); drop_gpu(t); return FALSE; }
+    if (FAILED(hr)) { drop_gpu(t); return FALSE; }
     if (!t->handle) {
         IDirect3DTexture2 *tex=NULL;
         hr=IDirectDrawSurface_QueryInterface(t->surface,&IID_IDirect3DTexture2,(void **)&tex);
         if (SUCCEEDED(hr)) hr=IDirect3DTexture2_GetHandle(tex,r.device,&t->handle);
         DROP(tex);
-        if (FAILED(hr)) { diag("Texture handle",hr); drop_gpu(t); return FALSE; }
+        if (FAILED(hr)) { drop_gpu(t); return FALSE; }
     }
     t->uploaded=TRUE;
     t->paletteId=palettes[slot].id;

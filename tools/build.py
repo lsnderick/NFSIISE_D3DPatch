@@ -9,7 +9,7 @@ BUILD = ROOT / "build"
 IMPORTS = {
     "kernel32": ["GetModuleHandleA@4", "GetProcAddress@8", "GetModuleFileNameA@12",
                  "GetDiskFreeSpaceA@20", "GetPrivateProfileIntA@16", "GetProcessHeap@0", "HeapAlloc@12", "HeapFree@12",
-                 "CreateFileA@28", "SetFilePointer@16", "WriteFile@20", "CloseHandle@4", "ExitProcess@4"],
+                 "ExitProcess@4"],
     "user32": ["wsprintfA", "MessageBoxA@16", "GetDC@4", "ReleaseDC@8", "CreateWindowExA@48",
                "DestroyWindow@4", "ShowWindow@8"],
     "ddraw": ["DirectDrawCreate@12"],

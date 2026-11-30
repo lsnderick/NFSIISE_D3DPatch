@@ -58,36 +58,3 @@ float pow2f_x87(float x)
                      : "=m"(result) : "m"(x) : "st", "st(1)", "st(2)");
     return result;
 }
-
-void diag(const char *operation, HRESULT result)
-{
-    static const char *seen[24];
-    static unsigned count;
-    for (unsigned i = 0; i < count; ++i) if (seen[i] == operation) return;
-    if (count == sizeof(seen)/sizeof(*seen)) return;
-    seen[count++] = operation;
-    char line[160];
-    int n = wsprintfA(line, "%s (0x%08lX)\r\n", operation, (DWORD)result);
-    HANDLE file = CreateFileA("NFS2D3D.LOG", GENERIC_WRITE, FILE_SHARE_READ, NULL,
-                              count == 1 ? CREATE_ALWAYS : OPEN_ALWAYS, 0, NULL);
-    if (file != INVALID_HANDLE_VALUE) {
-        DWORD written;
-        SetFilePointer(file, 0, NULL, FILE_END);
-        WriteFile(file, line, n, &written, NULL);
-        CloseHandle(file);
-    }
-}
-
-LONG WINAPI engineExceptionFilter(EXCEPTION_POINTERS *fault)
-{
-    BYTE *base = (BYTE *)GetModuleHandleA(NULL);
-    if (fault && fault->ExceptionRecord) {
-        EXCEPTION_RECORD *record = fault->ExceptionRecord;
-        diag("Unhandled exception", record->ExceptionCode);
-        diag("Fault address", (DWORD)(UINT_PTR)record->ExceptionAddress);
-        diag("Executable base", (DWORD)(UINT_PTR)base);
-    }
-    /* Preserve the retail Watcom runtime's exception disposition. */
-    LPTOP_LEVEL_EXCEPTION_FILTER retail = (LPTOP_LEVEL_EXCEPTION_FILTER)(base + 0xb69aa);
-    return retail(fault);
-}

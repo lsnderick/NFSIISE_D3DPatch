@@ -72,7 +72,15 @@ def check(original, linked, renderer):
         records = struct.unpack_from("<35I", image, 0xd8c80)
         assert records[0] == address + 0x9d140
         assert records[1:] == tuple(address + exports["_engine" + n] if n else 0 for n in names)
-        assert struct.unpack_from("<I", image, 0xb6d81)[0] == address + exports["_engineExceptionFilter@4"]
+        assert struct.unpack_from("<I", image, 0xb6d81)[0] == address + 0xb69aa
+        # Logos are uploaded at menu entry, outside the animation loop.
+        setup = relative_target(image, 0xc192)
+        assert relative_target(image, setup) == 0x5690
+        assert image[setup+5:setup+11] == b"\x81\xfe" + struct.pack("<I", address + 0xd090c)
+        assert image[setup+11:setup+14] == b"\x75\x15\x60"
+        assert image[setup+14:setup+28] == image[0xc629:0xc637]
+        assert relative_target(image, setup+28) == relative_target(image, 0xc637) == 0xb6b4
+        assert image[setup+33:setup+35] == b"\x61\xc3"
         # Both pause descriptors must be detached before their retail destructor
         # runs. Each conditional branch skips exactly one call for a null slot.
         pos = 0x26d24

@@ -82,7 +82,7 @@ static BOOL begin_lock(DWORD which, DWORD flags)
     memset(&lock.d,0,sizeof(lock.d));
     lock.d.dwSize=sizeof(lock.d);
     HRESULT hr=IDirectDrawSurface_Lock(s,NULL,&lock.d,DDLOCK_WAIT|flags,NULL);
-    if (FAILED(hr)) { if (hr!=DDERR_SURFACELOST) diag("Framebuffer lock",hr); return FALSE; }
+    if (FAILED(hr)) return FALSE;
     lock.surface=s;
 
     return TRUE;

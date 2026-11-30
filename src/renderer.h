@@ -48,7 +48,6 @@ void texture_cleanup(void);
 void texture_lost(void);
 void framebuffer_start(void);
 void framebuffer_cleanup(void);
-void diag(const char *operation, HRESULT result);
 void *memcpy(void *, const void *, size_t);
 void *memset(void *, int, size_t);
 int memcmp(const void *, const void *, size_t);

@@ -46,8 +46,7 @@ void flush(void)
             if (SUCCEEDED(h)) r.noIndexed=TRUE;
         }
     } else if (SUCCEEDED(h))
-        h=IDirect3DDevice2_DrawPrimitive(r.device,topology,D3DVT_TLVERTEX,batch,count,flags);
-    if (FAILED(h) && h!=DDERR_SURFACELOST) diag("Geometry submission",h);
+        IDirect3DDevice2_DrawPrimitive(r.device,topology,D3DVT_TLVERTEX,batch,count,flags);
     indexCount=0;
     count = 0;
     if (!++batchEpoch) ++batchEpoch;
@@ -57,8 +56,7 @@ void end_scene(void)
 {
     flush();
     if (r.inScene) {
-        HRESULT h = IDirect3DDevice2_EndScene(r.device);
-        if (FAILED(h) && h != DDERR_SURFACELOST) diag("EndScene", h);
+        IDirect3DDevice2_EndScene(r.device);
         r.inScene = FALSE;
     }
 }
@@ -509,7 +507,6 @@ int API engineBuffer(unsigned buffer)
     end_scene();
     HRESULT h = IDirect3DDevice2_SetRenderTarget(r.device, front ? r.front : r.back, 0);
     if (SUCCEEDED(h)) r.usingFront = front;
-    else diag("Select render buffer", h);
     return 1;
 }
 
@@ -526,16 +523,14 @@ void API engineClear(void)
     DWORD red=(color>>16)&255, green=(color>>8)&255, blue=color&255;
     fx.dwFillColor = r.screen.dwGBitMask == 0x7e0 ?
         ((red>>3)<<11)|((green>>2)<<5)|(blue>>3) : ((red>>3)<<10)|((green>>3)<<5)|(blue>>3);
-    HRESULT h = IDirectDrawSurface_Blt(r.usingFront?r.front:r.back, &rect, NULL, NULL, DDBLT_COLORFILL|DDBLT_WAIT,&fx);
-    if (FAILED(h) && h != DDERR_SURFACELOST) diag("Clear color", h);
+    IDirectDrawSurface_Blt(r.usingFront?r.front:r.back, &rect, NULL, NULL, DDBLT_COLORFILL|DDBLT_WAIT,&fx);
     if (depth == 65535 && !r.usingFront) {
         D3DRECT box = {.x1=rect.left, .y1=rect.top, .x2=rect.right, .y2=rect.bottom};
-        h = IDirect3DViewport2_Clear(r.viewport,1,&box,D3DCLEAR_ZBUFFER);
+        HRESULT h = IDirect3DViewport2_Clear(r.viewport,1,&box,D3DCLEAR_ZBUFFER);
         if (SUCCEEDED(h)) return;
     }
     fx.dwFillDepth = depth;
-    h=IDirectDrawSurface_Blt(r.depth,&rect,NULL,NULL,DDBLT_DEPTHFILL|DDBLT_WAIT,&fx);
-    if (FAILED(h) && h != DDERR_SURFACELOST) diag("Clear depth",h);
+    IDirectDrawSurface_Blt(r.depth,&rect,NULL,NULL,DDBLT_DEPTHFILL|DDBLT_WAIT,&fx);
 }
 
 static void blend(D3DBLEND src, D3DBLEND dst)

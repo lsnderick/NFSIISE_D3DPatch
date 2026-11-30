@@ -21,7 +21,7 @@ void state(D3DRENDERSTATETYPE which, DWORD value)
     if (SUCCEEDED(hr)) {
         valid[which] = 1;
         states[which] = value;
-    } else diag("SetRenderState", hr);
+    }
 }
 
 BOOL culls_clockwise(void)
@@ -185,11 +185,10 @@ BOOL API engineOpen(unsigned mode, int buffers, BOOL depth)
     DWORD w = configured_width();
     HRESULT hr = open_mode(window, w, w*3/4, sizes[mode][0], sizes[mode][1]);
     if (FAILED(hr)) {
-        diag(stage, hr);
         close_display();
         if (w != 640) {
             hr = open_mode(window, 640, 480, sizes[mode][0], sizes[mode][1]);
-            if (FAILED(hr)) { diag(stage, hr); close_display(); }
+            if (FAILED(hr)) close_display();
         }
     }
     if (FAILED(hr)) {
@@ -315,5 +314,5 @@ void API engineFlip(void)
         if (SUCCEEDED(IDirectDrawSurface_Restore(r.front)) && SUCCEEDED(IDirectDrawSurface_Restore(r.depth))) {
             texture_lost();
         }
-    } else if (FAILED(hr)) diag("Flip", hr);
+    }
 }

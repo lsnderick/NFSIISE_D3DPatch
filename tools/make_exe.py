@@ -111,8 +111,11 @@ def bind_engine(game, out, symbols, relocs):
             raise ValueError(f"Unexpected game pointer at {va:x}.")
         put32(out,offset(va),target)
 
+    def call_address(at, target):
+        return b"\xe8" + struct.pack("<i", target - (at + 5))
+
     def call(at, name):
-        return b"\xe8"+struct.pack("<i",symbols["_"+name]-(at+5))
+        return call_address(at, symbols["_"+name])
 
     def jump(at, dest):
         distance=dest-(at+2)
@@ -125,6 +128,28 @@ def bind_engine(game, out, symbols, relocs):
         if resume is not None:
             code+=jump(start+len(code),resume)
         replace(start,end,code,0x90)
+
+    # The Location menu rebuilds its texture slots when a submenu closes.
+    # Populate its transparent logo images before the intro draws its first
+    # quad. The interactive menu normally populates them only after the slide.
+    # This entry uses the verified zero padding at the end of the retail code.
+    setup = 0x4c3300
+    menu_init = 0x40c192
+    build_logos = 0x40b6b4
+    location = 0x4d090c
+    code = bytearray(call_address(setup, 0x405690))  # original menu setup
+    code += b"\x81\xfe" + struct.pack("<I", location)  # cmp esi, Location
+    skip = len(code)
+    code += b"\x75\x00\x60"  # other menus return; save the Watcom registers
+    # Use the interactive menu's own arguments: EAX=1, EDX=2000, ECX=ESI, EBX=0.
+    code += out[offset(0x40c629):offset(0x40c637)]
+    code += call_address(setup + len(code), build_logos) + b"\x61\xc3"
+    code[skip+1] = len(code) - 1 - (skip + 2)
+    if any(out[offset(setup):offset(setup) + len(code)]):
+        raise ValueError("Unexpected data in the menu setup padding.")
+    replace(setup, setup + len(code), code)
+    relocs.add(setup + 7 - base)
+    replace(menu_init, menu_init + 5, call_address(menu_init, setup))
 
     # The Watcom free-space predicate takes the requested byte count in EAX.
     prefix = b"\x51\x52\x50"
@@ -169,7 +194,6 @@ def bind_engine(game, out, symbols, relocs):
         code+=b"\xe8"+struct.pack("<i",0x481210-(start+len(code)+5))
     replace(start,0x426d50,bytes(code)+b"\x5a\xc3")
     relocs.update(va-base for va in absolutes)
-    pointer(0x4b6d81,0x4b69aa,symbols["_engineExceptionFilter@4"])
 
     # Both the setting keys and the label use the same integer step. The
     # Watcom keyboard routine takes its direction in EAX and preserves ECX/EDX.

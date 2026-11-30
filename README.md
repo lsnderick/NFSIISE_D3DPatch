@@ -27,11 +27,9 @@ The default is 640×480. Set `Width` under `[Display]` in `NFS2SED3D.INI` and re
 
 The card and driver must support the selected 16-bit display mode and a 16-bit depth buffer. If opening a higher mode fails, the renderer retries at 640×480. The two color buffers and depth buffer alone need about 1.76 MiB at 640×480 and 10.99 MiB at 1600×1200, before textures and driver overhead. The rotating track map scales its line width with the selected resolution. Some menus and videos use fixed-resolution source images.
 
-If graphics initialization fails, the error dialog identifies the operation. `NFS2D3D.LOG` in the working directory records the graphics error code, including a higher-mode failure before a successful 640×480 fallback.
+If graphics initialization fails, the error dialog shows the operation and the error code.
 
 Brightness has 14 settings. An arrow-key tap moves one level. The renderer uses the fullscreen driver's gamma control when available, with a Windows gamma-ramp fallback. The curves are calculated at build time. The renderer updates the driver when the level changes and restores the saved desktop ramp when the display closes.
-
-If the game closes unexpectedly, check `NFS2D3D.LOG` in the game folder. When a fault reaches the game's exception filter, the log includes the exception code, fault address and executable base.
 
 ## Compatibility
 
