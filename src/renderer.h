@@ -45,6 +45,7 @@ BOOL key_disabled(void);
 BOOL bind_texture_handle(D3DTEXTUREHANDLE handle);
 extern BOOL textureDirty, blankTexture;
 void texture_bind(void);
+BOOL select_track_logo(Texture *logo);
 void texture_formats(void);
 void texture_cleanup(void);
 void texture_lost(void);

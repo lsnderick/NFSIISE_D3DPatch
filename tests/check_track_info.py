@@ -1,11 +1,12 @@
 """Exercise Track Info's original frame sequence with a recording renderer."""
 import argparse
 from pathlib import Path
+import re
 import struct
 
 import pefile
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_32, UC_HOOK_CODE
-from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_EDX, UC_X86_REG_EIP, UC_X86_REG_ESI, UC_X86_REG_ESP
+from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_EBP, UC_X86_REG_EBX, UC_X86_REG_ECX, UC_X86_REG_EDX, UC_X86_REG_EIP, UC_X86_REG_ESI, UC_X86_REG_ESP
 
 
 def check(path, base, slide):
@@ -59,6 +60,18 @@ def check(path, base, slide):
         tiles.clear()
         cleared = False
 
+    # The normal retail grid below supplies the reference geometry and
+    # vertex shades. Compare the compiled logo path before hardware rasterization.
+    reference_quads = None
+
+    def retail_quad():
+        if reference_quads is None:
+            tiles.append(selected)
+        else:
+            vertices = bytes(cpu.mem_read(arg(1), 128))
+            if vertices[16] or vertices[48]:  # left or right edge is visible
+                reference_quads.append(vertices)
+
     def lookup():
         tag = bytes(cpu.mem_read(cpu.reg_read(UC_X86_REG_EDX), 4))
         cpu.reg_write(UC_X86_REG_EAX, {b"sldr": 11, b"back": 22, b"blk6": 44}[tag])
@@ -72,7 +85,7 @@ def check(path, base, slide):
     for i, (slot, pop, callback) in enumerate((
             (0x161514, 4, None), (0x161548, 0, clear), (0x16152c, 0, None),
             (0x16151c, 0, flip), (0x161544, 8, state),
-            (0x1614d8, 12, lambda: tiles.append(selected)))):
+            (0x1614d8, 12, retail_quad))):
         addr = end + 16*(1+i)
         put(base + slot, addr)
         stub(addr, pop, callback)
@@ -92,15 +105,101 @@ def check(path, base, slide):
     handles = tuple(range(1, 601))
     cpu.mem_write(base + 0xe950c, struct.pack("<600I", *handles))
     cpu.reg_write(UC_X86_REG_ESP, stack)
-    put(stack + 0x1b4, 1)  # first visit
-    run(0x1c357, base + 0x1c3e9)
-    before = 15 + (28 if slide else 33)
-    assert uploads == [(0, 11, before), (1, 22, before)], uploads
-    assert all(not frame for frame in frames[:before]), "empty Track Info grid submitted tiles"
-    reveal = 27 if slide else 33
-    assert frames[before:before+reveal] == [handles[:300]] * reveal
-    assert frames[before+reveal:] == [handles[300:] + handles[:300]] * 26
-    assert all(clears)
+    expected = {}
+    put(sources, 1)
+    for phase in range(250, 19, -10):
+        reference_quads = []
+        cpu.reg_write(UC_X86_REG_ESP, stack-16)
+        cpu.mem_write(stack-16, struct.pack("<4I", end, 255, 1, phase))
+        for reg, value in ((UC_X86_REG_EAX, 0), (UC_X86_REG_EDX, 0),
+                           (UC_X86_REG_ECX, 0), (UC_X86_REG_EBX, 32)):
+            cpu.reg_write(reg, value)
+        run(0x26190, end)
+        expected[phase] = reference_quads
+    reference_quads = None
+    assert len(expected[250]) == 300 and len(expected[20]) == 45
+
+    # Use distinct resident textures and record real Direct3D texture binds.
+    # The section-relative map symbol locates the renderer across both PE bases.
+    renderer_map = Path(__file__).resolve().parents[1] / "build/renderer.map"
+    offset = int(re.search(r"^ 0003:([0-9a-fA-F]+) +_r +", renderer_map.read_text(), re.M)[1], 16)
+    rdata = next(s.VirtualAddress for s in image.sections if s.Name.startswith(b".d3ddata"))
+    device, vtable, render_state = end+0x1000, end+0x1100, end+0x1200
+    put(base+rdata+offset+24, device)
+    put(device, vtable)
+    put(vtable+23*4, render_state)
+    bound = 0
+
+    def bind():
+        nonlocal bound
+        if arg(1) == 1:  # D3DRENDERSTATE_TEXTUREHANDLE
+            bound = arg(2)
+        cpu.reg_write(UC_X86_REG_EAX, 0)  # D3D_OK
+
+    stub(render_state, 12, bind)
+    names = (b"oval", b"oz", b"lrt", b"nort", b"pac", b"med", b"myst", b"mono")
+    track = 0
+    logo = end+0x2000
+    menu = end+0x2400
+    cpu.reg_write(UC_X86_REG_EBP, menu)
+
+    def format_name():
+        assert bytes(cpu.mem_read(arg(1), 7)) == b"%sinfo\0"
+        prefix = bytes(cpu.mem_read(arg(2), 8)).split(b"\0")[0]
+        cpu.mem_write(arg(0), prefix+b"info\0")
+
+    def load_archive():
+        assert bytes(cpu.mem_read(word(menu), 10)).split(b"\0")[0] == names[track]+b"info"
+        put(sources, 0)
+        put(sources+4, 0)
+
+    def load_logo():
+        assert bytes(cpu.mem_read(cpu.reg_read(UC_X86_REG_EDX), 5)) == b"rec6\0"
+        # Pre-uploaded ARGB1555 texture equivalent to the menu loader's output.
+        address = logo + 64*track
+        cpu.mem_write(address, struct.pack("<5I2f3i3I2B", 0,0,0,0,131072,
+                      1/256,1/256,256,256,3,end+0x3000,end+0x3100,701+track,1,1))
+        put(base+0xd2c58, address)
+
+    stub(base+0x84971, callback=format_name)
+    stub(base+0x10e90, callback=load_archive)
+    stub(base+0x26660, 4, load_logo)
+    stub(base+0xeb00)
+    actual_quads = []
+
+    def logo_quad():
+        pointers = struct.unpack("<4I", cpu.mem_read(cpu.reg_read(UC_X86_REG_ESP)+4,16))
+        assert pointers == tuple(pointers[0]+32*i for i in range(4))
+        assert bound == 701+track
+        actual_quads.append(bytes(cpu.mem_read(pointers[0], 128)))
+        tiles.append(bound)
+
+    stub(word(base+0xd8cd8), 16, logo_quad)
+    track_count = 8 if slide else 7
+    first_track = 2
+    cpu.mem_write(base+0x110b80, bytes([first_track]))
+    cpu.mem_write(base+0x110b8c, bytes([int(slide)]))
+    for visit in range(track_count+1):
+        track = (first_track + visit) % track_count
+        clear_color = 0xff7733
+        frames.clear()
+        clears.clear()
+        uploads.clear()
+        actual_quads.clear()
+        if visit == 0:
+            cpu.reg_write(UC_X86_REG_EAX, menu)
+            cpu.reg_write(UC_X86_REG_ESP, stack+0x1e8)
+            run(0x1c1c0, base+0x1c3e9)
+        else:
+            run(0x1c6d8, base+0x1c71b)  # Next Track, including wraparound
+            run(0x1c2f2, base+0x1c3e9)
+        assert uploads == [(0, 11, 24), (1, 22, 24)]
+        assert frames[:24] == [(701+track,) * len(quads) for quads in expected.values()]
+        assert actual_quads == [q for quads in expected.values() for q in quads]
+        reveal = 27 if slide else 33
+        assert frames[24:24+reveal] == [handles[:300]] * reveal
+        assert frames[24+reveal:] == [handles[300:] + handles[:300]] * 26
+        assert all(clears)
 
     # Exercise the return to Location with its world map and foreground
     # present. The slide redraws the stationary map on each buffer once.
@@ -136,4 +235,4 @@ if __name__ == "__main__":
     for base in (0x400000, 0x600000):
         for slide in (False, True):
             check(args.game, base, slide)
-    print("Verified Track Info entry and the Location return from all three submenus.")
+    print("Verified track selection, logo binds, all 24 wipe frames and Location returns.")

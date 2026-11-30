@@ -339,6 +339,32 @@ void API engineQuadList(int n, const EngineVertex *base, const DWORD *idx)
     for (int i=0;i<n;i++,idx+=4) engineQuad(base+idx[0],base+idx[1],base+idx[2],base+idx[3]);
 }
 
+/* The Track Info wipe uses a 32-pixel grid. The retail fade sets the
+   brightness of the two edges of each column, then shades between them. */
+void API engineTrackLogoGrid(Texture *logo, int phase)
+{
+    if (!select_track_logo(logo)) return;
+    EngineVertex quad[4] = {
+        {.z=1, .q=1, .u=0, .v=0}, {.z=1, .q=1, .u=1, .v=0},
+        {.z=1, .q=1, .u=1, .v=1}, {.z=1, .q=1, .u=0, .v=1}
+    };
+    int intensity=2*phase-7;
+    for (int x=0; x<640 && intensity>0; x+=32, intensity-=12) {
+        unsigned left=intensity>255 ? 255 : intensity;
+        int next=intensity-12;
+        unsigned right=next>255 ? 255 : next>0 ? next : 0;
+        quad[0].color=quad[3].color=0xff000000 | (left*0x010101);
+        quad[1].color=quad[2].color=0xff000000 | (right*0x010101);
+        quad[0].x=quad[3].x=(float)x;
+        quad[1].x=quad[2].x=(float)(x+32);
+        for (int y=0; y<480; y+=32) {
+            quad[0].y=quad[1].y=(float)y;
+            quad[2].y=quad[3].y=(float)(y+32);
+            engineQuad(quad, quad+1, quad+2, quad+3);
+        }
+    }
+}
+
 void API engineTriangleList(int n, const EngineVertex *base, const DWORD *idx)
 {
     for (int i=0;i<n;i++,idx+=3) engineTriangle(base+idx[0],base+idx[1],base+idx[2]);

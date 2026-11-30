@@ -470,6 +470,14 @@ int API engineSelectTexture(Texture *t)
     return 1;
 }
 
+BOOL select_track_logo(Texture *logo)
+{
+    if (!logo || !logo->source || !r.device) return FALSE;
+    engineSelectTexture(logo);
+    if (textureDirty) texture_bind();
+    return logo->uploaded && logo->handle && bind_texture_handle(logo->handle);
+}
+
 void API effectKeyEnabled(BOOL on)
 {
     state(D3DRENDERSTATE_COLORKEYENABLE,!!on);

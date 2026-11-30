@@ -201,6 +201,24 @@ def bind_engine(game, out, symbols, relocs):
         relocs.add(guard + 3 - base)
         replace(draw, draw + len(prologue), jump(draw, guard), 0x90)
 
+    # Track Info has already uploaded the selected track's 'rec6' emblem
+    # into its own 256 x 256 texture. Use the track-change wipe on entry as
+    # well. Both routes then load 'sldr' and 'back' and play the usual reveal.
+    # Keep the timer reset at 0x41c382. Use the same black clear as the
+    # retail reveal and preserve ECX for the subsequent image uploads.
+    site = 0x41c389
+    code = b"\x51\x6a\x00\x6a\x04\xff\x15" + struct.pack("<I", 0x561544) + b"\x59"
+    code += call_address(site + len(code), 0x425730)
+    replace(site, 0x41c3b5, code + jump(site + len(code), 0x41c3b5))
+    relocs.add(site + 7 - base)
+    # The wipe is private to Track Info. Keep its clear, idle, flip and all
+    # 24 brightness steps. Submit one emblem layer for each frame.
+    site = 0x425750
+    args = b"\x56\xff\x35" + struct.pack("<I", 0x4d2c58)  # phase, current logo
+    code = args + call(site + len(args), "engineTrackLogoGrid@8") + b"\x83\xee\x0a"
+    replace(site, 0x425781, code + jump(site + len(code), 0x425781))
+    relocs.add(site + 3 - base)
+
     # The Watcom free-space predicate takes the requested byte count in EAX.
     prefix = b"\x51\x52\x50"
     replace(0x405c70, 0x405cd2, prefix + call(0x405c73, "engineHasDiskSpace@4") + b"\x5a\x59\xc3")
