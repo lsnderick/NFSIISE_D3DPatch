@@ -23,8 +23,9 @@ static int appliedStep = -1;
 void flush(void)
 {
     if (!count) return;
-    HRESULT h = DD_OK;
-    if (!r.inScene) {
+    /* A rejected handle must never draw this batch with the previous image. */
+    HRESULT h = textureUnavailable ? E_FAIL : DD_OK;
+    if (!r.inScene && SUCCEEDED(h)) {
         h = IDirect3DDevice2_BeginScene(r.device);
         r.inScene = SUCCEEDED(h);
     }
@@ -55,6 +56,7 @@ void flush(void)
 void end_scene(void)
 {
     flush();
+    if (clampPending) texture_address(D3DTADDRESS_CLAMP,D3DTADDRESS_CLAMP);
     if (r.inScene) {
         IDirect3DDevice2_EndScene(r.device);
         r.inScene = FALSE;
@@ -168,9 +170,15 @@ static void prepare_vertex(D3DTLVERTEX *out, const Corner *c)
     vertex_colors(out,v->color,bits);
 }
 
+static void prepare_draw_state(void)
+{
+    if (clampPending) texture_address(D3DTADDRESS_CLAMP,D3DTADDRESS_CLAMP);
+    if (textureDirty) texture_bind();
+}
+
 static void reserve(D3DPRIMITIVETYPE type, unsigned n)
 {
-    if (textureDirty) texture_bind();
+    prepare_draw_state();
     if (topology!=type || count+n>BATCH_SIZE || indexCount+n>3*BATCH_SIZE) flush();
     if (indexCount)
         for (unsigned i=0;i<n;++i) indices[indexCount++]=(WORD)(count+i);
@@ -302,7 +310,7 @@ void API engineTriangle(const EngineVertex *a, const EngineVertex *b, const Engi
    batch. A driver may switch to ordinary draws during the capacity flush. */
 static BOOL reserve_indexed(unsigned vertices, unsigned addedIndices)
 {
-    if (textureDirty) texture_bind();
+    prepare_draw_state();
     if (topology!=D3DPT_TRIANGLELIST || count+vertices>BATCH_SIZE ||
         indexCount+addedIndices>3*BATCH_SIZE) flush();
     if (r.noIndexed) return FALSE;
@@ -337,6 +345,60 @@ void API engineQuad(const EngineVertex *a, const EngineVertex *b,
 void API engineQuadList(int n, const EngineVertex *base, const DWORD *idx)
 {
     for (int i=0;i<n;i++,idx+=4) engineQuad(base+idx[0],base+idx[1],base+idx[2],base+idx[3]);
+}
+
+typedef struct {
+    DWORD tag, width, height, left, top, right, bottom;
+    BYTE depth, format, buffer, flags;
+    const BYTE *image;
+    DWORD reserved, pitch;
+    const DWORD *rowOffset, *columnOffset;
+} MenuWindow;
+
+/* Software menus normally overwrite the same texture after every quad.
+   Three groups of five rows each fit a single indexed draw per page. Replicate
+   the old 255/256 sampling span inside each padded cell. */
+BOOL API engineMenuFrame(const MenuWindow *frame, Texture *tile, EngineVertex *quad)
+{
+    if (!r.device || !tile || frame->width!=640 || frame->height!=480 ||
+        frame->left || frame->top || frame->right!=640 || frame->bottom!=480 ||
+        frame->depth!=16 || frame->pitch!=1280 || !frame->image ||
+        !frame->rowOffset || !frame->columnOffset || !menu_clamped()) return FALSE;
+    const WORD *pixels=(const WORD *)(frame->image+frame->rowOffset[0]+frame->columnOffset[0]);
+    const float span=MENU_TILE*(255.0f/256)/MENU_PAGE;
+    BOOL complete=TRUE;
+    for (unsigned i=0;i<4;++i) quad[i].color=0xffffffff;
+    for (unsigned x=0;x<20;x+=MENU_ACROSS) {
+        unsigned columns=20-x;
+        if (columns>MENU_ACROSS) columns=MENU_ACROSS;
+        for (unsigned y=0;y<15;y+=MENU_ROWS) {
+            if (!select_menu_page(pixels+(y*640+x)*MENU_TILE,columns)) {
+                complete=FALSE;
+                goto restore;
+            }
+            for (unsigned i=0;i<columns;++i) {
+                float u=(i*MENU_CELL+MENU_INSET)*(1.0f/MENU_PAGE);
+                quad[0].u=quad[3].u=u;
+                quad[1].u=quad[2].u=u+span;
+                quad[0].x=quad[3].x=(float)((x+i)*MENU_TILE);
+                quad[1].x=quad[2].x=quad[0].x+MENU_TILE;
+                for (unsigned j=0;j<MENU_ROWS;++j) {
+                    float v=(j*MENU_CELL+1)*(1.0f/MENU_PAGE);
+                    quad[0].v=quad[1].v=v;
+                    quad[2].v=quad[3].v=v+span;
+                    quad[0].y=quad[1].y=(float)((y+j)*MENU_TILE);
+                    quad[2].y=quad[3].y=quad[0].y+MENU_TILE;
+                    engineQuad(quad,quad+1,quad+2,quad+3);
+                }
+            }
+        }
+    }
+restore:
+    /* Small menu images and the fallback also use this quad. */
+    quad[0].u=quad[3].u=quad[0].v=quad[1].v=0;
+    quad[1].u=quad[2].u=quad[2].v=quad[3].v=1;
+    engineSelectTexture(tile);
+    return complete;
 }
 
 /* The Track Info wipe uses a 32-pixel grid. The retail fade sets the
@@ -453,16 +515,71 @@ void API engineLine(const EngineVertex *a, const EngineVertex *b)
     line(&p,&q);
 }
 
+static void hud_polygon(Corner *polygon, unsigned n, BOOL counterclockwise)
+{
+    /* Reflect the winding when needed without changing the driver's state. */
+    BOOL reverse = counterclockwise != culls_clockwise();
+    /* Reuse the center and adjoining corners of fully visible strokes.
+       Clipped triangles still need their interpolated edge vertices. */
+    if (!r.noIndexed) {
+        unsigned outside=0;
+        for (unsigned i=0; i<n; ++i) outside |= polygon[i].outside;
+        if (!outside && reserve_indexed(n, 3*(n-2))) {
+            WORD first=(WORD)count;
+            for (unsigned i=0; i<n; ++i) prepare_vertex(&batch[count++],&polygon[i]);
+            for (unsigned i=1; i+1<n; ++i) {
+                indices[indexCount++]=first;
+                indices[indexCount++]=first+i+reverse;
+                indices[indexCount++]=first+i+1-reverse;
+            }
+            return;
+        }
+    }
+    for (unsigned i = 1; i + 1 < n; ++i) {
+        if (reverse) triangle(polygon, &polygon[i+1], &polygon[i]);
+        else triangle(polygon, &polygon[i], &polygon[i+1]);
+    }
+}
+
+/* The race panel in the retail HUD layouts has two parallel three-part
+   strokes. Their coordinates describe the lower edge of each row. Match
+   the spans independently of the player's vertical viewport offset. */
+static BOOL panel_border(const EngineVertex *a, const EngineVertex *b)
+{
+    if (a->color != 0xff101010 || b->color != a->color) return FALSE;
+    if (a->y == b->y)
+        return (a->x == 0 && b->x == 136) || (a->x == 170 && b->x == 639);
+    return a->x == 136 && b->x == 170 && a->y - b->y == 34;
+}
+
 /* The flat HUD draws in logical pixels. The course map places four of these
    strokes side by side. A hardware line stays one *display* pixel wide. */
 void API engineHudLine(const EngineVertex *a, const EngineVertex *b)
 {
+    if (!r.device) return;
+    if (panel_border(a, b)) {
+        /* Share vertical edges at the two bends. Square caps here would
+           widen the diagonal and leave a step at the end of each row. */
+        float left = a->x == 0 ? 0 : a->x - 1;
+        float right = b->x == 639 ? 640 : b->x - 1;
+        Corner row[] = {
+            corner_at(a, left, a->y - 1), corner_at(b, right, b->y - 1),
+            corner_at(b, right, b->y), corner_at(a, left, a->y)
+        };
+        hud_polygon(row, 4, FALSE);
+        return;
+    }
+    /* Keep the full logical pixel at both endpoints when testing the map. */
+    if ((a->x > r.clip.right && b->x > r.clip.right) ||
+        (a->x + 1 < r.clip.left && b->x + 1 < r.clip.left) ||
+        (a->y > r.clip.bottom && b->y > r.clip.bottom) ||
+        (a->y + 1 < r.clip.top && b->y + 1 < r.clip.top)) return;
+
     if (r.scaleX == 1.0f && r.scaleY == 1.0f) {
         engineLine(a, b);
         return;
     }
 
-    if (!r.device) return;
     if (a->x > b->x || (a->x == b->x && a->y > b->y)) {
         const EngineVertex *swap = a;
         a = b;
@@ -489,12 +606,7 @@ void API engineHudLine(const EngineVertex *a, const EngineVertex *b)
         polygon[n++] = corner_at(b, b->x, bottomB);
         polygon[n++] = corner_at(a, a->x, bottomA);
     }
-    /* Reflect the winding when needed without changing the driver's state. */
-    BOOL reverse = rising != culls_clockwise();
-    for (unsigned i = 1; i + 1 < n; ++i) {
-        if (reverse) triangle(polygon, &polygon[i+1], &polygon[i]);
-        else triangle(polygon, &polygon[i], &polygon[i+1]);
-    }
+    hud_polygon(polygon, n, rising);
 }
 
 void API engineLineList(int n, const EngineVertex *base, const DWORD *idx)
@@ -547,12 +659,15 @@ void API engineClip(DWORD x, DWORD y, DWORD right, DWORD bottom)
 
 int API engineBuffer(unsigned buffer)
 {
-    r.buffer=buffer-1;
+    if (!r.device || (buffer!=1 && buffer!=2)) return 0;
     BOOL front = buffer==1;
-    if (!r.device || front == r.usingFront) return 1;
-    end_scene();
-    HRESULT h = IDirect3DDevice2_SetRenderTarget(r.device, front ? r.front : r.back, 0);
-    if (SUCCEEDED(h)) r.usingFront = front;
+    if (front != r.usingFront) {
+        end_scene();
+        HRESULT h = IDirect3DDevice2_SetRenderTarget(r.device, front ? r.front : r.back, 0);
+        if (FAILED(h)) return 0;
+        r.usingFront = front;
+    }
+    r.buffer=buffer-1;
     return 1;
 }
 

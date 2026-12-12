@@ -205,13 +205,22 @@ def check(path, base, slide):
     # present. The slide redraws the stationary map on each buffer once.
     if slide:
         return
-    logos = []
+    logos, builds = [], []
+    stub(base + 0x5690)
+    stub(base + 0xb6b4, callback=lambda: builds.append(tuple(cpu.reg_read(reg) for reg in
+         (UC_X86_REG_EAX, UC_X86_REG_EDX, UC_X86_REG_ECX, UC_X86_REG_EBX))))
     stub(base + 0x25c10, callback=lambda: logos.append(len(frames)))
     stub(base + 0x25f00)
     put(base + 0xd0222, 0)
     put(base + 0xd0228, end + 0x800)
     put(end + 0x820, 33)
-    for previous in (0xd075c, 0xd0830, 0xd0710):  # Info, Records, Statistics
+    put(base + 0xd0348, 0xffffffff)
+    cpu.reg_write(UC_X86_REG_ESI, base + 0xd0f3c)
+    run(0xc192, base + 0xc197)
+    assert not builds
+    returns = [(previous, 0xd090c) for previous in (0xd075c, 0xd0830, 0xd0710)]
+    returns.extend((0xd0d64, player) for player in (0xd0f3c, 0xd0fec))
+    for previous, destination in returns:
         frames.clear()
         clears.clear()
         uploads.clear()
@@ -219,7 +228,10 @@ def check(path, base, slide):
         put(sources, 0)
         put(sources+4, 0)
         put(base + 0xd0348, base + previous)
-        cpu.reg_write(UC_X86_REG_ESI, base + 0xd090c)
+        builds.clear()
+        cpu.reg_write(UC_X86_REG_ESI, base + destination)
+        run(0xc192, base + 0xc197)
+        assert builds == [(1, 2000, base + destination, 0)]
         run(0xc210, base + 0xc264)
         assert uploads == [(0, 33, 0), (1, 44, 0)]
         run(0xc31a, base + 0xc3bc)
@@ -235,4 +247,4 @@ if __name__ == "__main__":
     for base in (0x400000, 0x600000):
         for slide in (False, True):
             check(args.game, base, slide)
-    print("Verified track selection, logo binds, all 24 wipe frames and Location returns.")
+    print("Verified track selection, logo binds, all 24 wipe frames, Location and Showcase returns.")

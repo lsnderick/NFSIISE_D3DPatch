@@ -10,6 +10,7 @@ static const char *stage;
 static DWORD states[64];
 static BYTE valid[64];
 static const DWORD widths[] = {640,800,1024,1280,1600};
+static DWORD displayWidth = 640;
 
 void reset_states(void) { memset(valid, 0, sizeof(valid)); }
 
@@ -32,6 +33,17 @@ BOOL culls_clockwise(void)
 BOOL key_disabled(void)
 {
     return valid[D3DRENDERSTATE_COLORKEYENABLE] && !states[D3DRENDERSTATE_COLORKEYENABLE];
+}
+
+BOOL menu_clamped(void)
+{
+    if (clampPending) texture_address(D3DTADDRESS_CLAMP,D3DTADDRESS_CLAMP);
+    if (r.caps.dpcTriCaps.dwTextureAddressCaps&D3DPTADDRESSCAPS_INDEPENDENTUV)
+        return valid[D3DRENDERSTATE_TEXTUREADDRESSU] && valid[D3DRENDERSTATE_TEXTUREADDRESSV] &&
+               states[D3DRENDERSTATE_TEXTUREADDRESSU]==D3DTADDRESS_CLAMP &&
+               states[D3DRENDERSTATE_TEXTUREADDRESSV]==D3DTADDRESS_CLAMP;
+    return valid[D3DRENDERSTATE_TEXTUREADDRESS] &&
+           states[D3DRENDERSTATE_TEXTUREADDRESS]==D3DTADDRESS_CLAMP;
 }
 
 /* With this blend mode, a zero-alpha texel produces zero fragment alpha.
@@ -152,7 +164,11 @@ static HRESULT open_mode(HWND window, DWORD w, DWORD h, DWORD lw, DWORD lh)
     D3DVIEWPORT2 vp = {sizeof(vp), 0, 0, w, h, -1, 1, 2, 2, 0, 1};
     TRY("Set viewport", IDirect3DViewport2_SetViewport2(r.viewport, &vp));
     TRY("Select viewport", IDirect3DDevice2_SetCurrentViewport(r.device, r.viewport));
-    framebuffer_start();
+    r.buffer = 1; /* CreateDevice selected the back buffer. */
+    if (!framebuffer_start()) {
+        stage = "Logical framebuffer allocation";
+        return E_OUTOFMEMORY;
+    }
     texture_formats();
     reset_states();
     state(D3DRENDERSTATE_SHADEMODE, D3DSHADE_GOURAUD);
@@ -170,18 +186,68 @@ static HRESULT open_mode(HWND window, DWORD w, DWORD h, DWORD lw, DWORD lh)
     return DD_OK;
 }
 
-static DWORD configured_width(void)
+static BOOL ini_path(char *path)
+{
+    DWORD n = GetModuleFileNameA(NULL, path, MAX_PATH);
+    if (!n || n >= MAX_PATH) return FALSE;
+    while (n && path[n-1] != '\\' && path[n-1] != '/') --n;
+    if (!n || n + sizeof("NFS2SED3D.INI") > MAX_PATH) return FALSE;
+    memcpy(path+n, "NFS2SED3D.INI", sizeof("NFS2SED3D.INI"));
+    return TRUE;
+}
+
+static INT_PTR CALLBACK resolution_dialog(HWND dialog, UINT msg, WPARAM w, LPARAM param)
+{
+    if (msg == WM_INITDIALOG) {
+        char label[24];
+        for (unsigned i=0; i<ARRAYSIZE(widths); ++i) {
+            wsprintfA(label, "%lu x %lu", widths[i], widths[i]*3/4);
+            if (SendDlgItemMessageA(dialog, 100, CB_ADDSTRING, 0, (LPARAM)label)<0) {
+                EndDialog(dialog, -1);
+                return TRUE;
+            }
+        }
+        SendDlgItemMessageA(dialog, 100, CB_SETCURSEL, param, 0);
+        return TRUE;
+    }
+    if (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(w) == IDCANCEL)) {
+        EndDialog(dialog, 0);
+        return TRUE;
+    }
+    if (msg == WM_COMMAND && LOWORD(w) == IDOK) {
+        unsigned i = SendDlgItemMessageA(dialog, 100, CB_GETCURSEL, 0, 0);
+        if (i < ARRAYSIZE(widths)) EndDialog(dialog, widths[i]);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* Run once before the game opens any windows or switches display modes.
+   Keep the choice in memory across menu, video and race display resets. */
+void API engineChooseResolution(void)
 {
     char path[MAX_PATH];
-    DWORD n = GetModuleFileNameA(NULL, path, sizeof(path));
-    if (!n || n >= sizeof(path)) return 640;
-    while (n && path[n-1] != '\\' && path[n-1] != '/') --n;
-    if (n + sizeof("NFS2SED3D.INI") > sizeof(path)) return 640;
-    memcpy(path+n, "NFS2SED3D.INI", sizeof("NFS2SED3D.INI"));
-    DWORD w = GetPrivateProfileIntA("Display", "Width", 640, path);
-    for (unsigned i = 0; i < sizeof(widths)/sizeof(*widths); ++i)
-        if (w == widths[i]) return w;
-    return 640;
+    BOOL havePath = ini_path(path);
+    DWORD saved = havePath ? GetPrivateProfileIntA("Display", "Width", 640, path) : 640;
+    unsigned index = 0;
+    for (unsigned i=0; i<ARRAYSIZE(widths); ++i)
+        if (saved == widths[i]) index=i;
+    displayWidth = widths[index];
+    INT_PTR choice = DialogBoxParamA(GetModuleHandleA(NULL), MAKEINTRESOURCEA(1),
+                                     NULL, resolution_dialog, index);
+    if (!choice) ExitProcess(0);
+    if (choice == -1) {
+        MessageBoxA(NULL, "Could not open the resolution dialog. The game will use the current setting.",
+                    "NFS II SE Direct3D", MB_OK | MB_ICONEXCLAMATION);
+        return;
+    }
+    displayWidth = (DWORD)choice;
+    if (displayWidth == saved && havePath) return;
+    char value[12];
+    wsprintfA(value, "%lu", displayWidth);
+    if (!havePath || !WritePrivateProfileStringA("Display", "Width", value, path))
+        MessageBoxA(NULL, "Could not save NFS2SED3D.INI. The selected resolution will apply to this session.",
+                    "NFS II SE Direct3D", MB_OK | MB_ICONEXCLAMATION);
 }
 
 static void close_display(void);
@@ -197,7 +263,7 @@ BOOL API engineOpen(unsigned mode, int buffers, BOOL depth)
     HWND window=base ? *(HWND *)(base+0x161b24) : NULL;
     if (mode >= sizeof(sizes)/sizeof(*sizes)) return FALSE;
     if (r.dd) close_display();
-    DWORD w = configured_width();
+    DWORD w = displayWidth;
     HRESULT hr = open_mode(window, w, w*3/4, sizes[mode][0], sizes[mode][1]);
     if (FAILED(hr)) {
         close_display();
@@ -324,6 +390,7 @@ void API engineFlip(void)
 {
     if (!r.front) return;
     end_scene();
+    if (retryTexture) textureDirty=TRUE;
     HRESULT hr = IDirectDrawSurface_Flip(r.front, NULL, DDFLIP_WAIT);
     if (hr == DDERR_SURFACELOST) {
         if (SUCCEEDED(IDirectDrawSurface_Restore(r.front)) && SUCCEEDED(IDirectDrawSurface_Restore(r.depth))) {

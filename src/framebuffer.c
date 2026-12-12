@@ -24,15 +24,22 @@ static int boundary(DWORD pos, DWORD physical, DWORD logical)
     return (pos*physical + logical-1)/logical;
 }
 
-void framebuffer_start(void)
+BOOL framebuffer_start(void)
 {
-    if (r.width==r.logicalWidth && r.height==r.logicalHeight) return;
+    BOOL native=r.width==r.logicalWidth && r.height==r.logicalHeight;
+    lock.direct=native && r.screen.dwGBitMask==0x7e0;
+    if (!lock.direct) {
+        lock.shadow=alloc_bytes(r.logicalWidth*r.logicalHeight*sizeof(WORD));
+        if (!lock.shadow) return FALSE;
+    }
+    if (native) return TRUE;
     size_t n=r.logicalWidth+1;
     lock.xEdges=alloc_pixels((n+r.logicalHeight+1)*sizeof(WORD));
-    if (!lock.xEdges) return;
+    if (!lock.xEdges) return TRUE; /* region() can compute edges on demand. */
     lock.yEdges=lock.xEdges+n;
     for (DWORD x=0;x<=r.logicalWidth;++x) lock.xEdges[x]=boundary(x,r.width,r.logicalWidth);
     for (DWORD y=0;y<=r.logicalHeight;++y) lock.yEdges[y]=boundary(y,r.height,r.logicalHeight);
+    return TRUE;
 }
 
 static void region(BOOL write, WORD *pixels, int stride, DWORD x, DWORD y, DWORD w, DWORD h,
@@ -106,27 +113,70 @@ void framebuffer_cleanup(void)
     memset(&lock,0,sizeof(lock));
 }
 
+static GameLock *describe(void *pixels, int pitch, DWORD which)
+{
+    lock.descriptor=(GameLock){pixels,pitch,10,which}; /* Logical RGB565 */
+    return &lock.descriptor;
+}
+
+/* Two retail callers require a writable pointer even if the driver loses
+   its surface. Keep the logical frame available until the next good lock. */
+static GameLock *shadow_descriptor(DWORD which)
+{
+    if (!lock.shadow) lock.shadow=alloc_bytes(r.logicalWidth*r.logicalHeight*sizeof(WORD));
+    if (!lock.shadow) {
+        engineShutdown();
+        MessageBoxA(NULL,"Insufficient memory for the game framebuffer.",
+                    "NFS II SE Direct3D",MB_OK|MB_ICONERROR);
+        ExitProcess(1);
+    }
+    return describe(lock.shadow,r.logicalWidth*2,which);
+}
+
+/* Window setup only copies the pointer and pitch. Avoid reading the display,
+   taking a snapshot and scanning it twice before the first frame. */
+GameLock *API engineDescribeBuffer(unsigned buffer)
+{
+    engineBuffer(buffer);
+    DWORD which=buffer-1;
+    if (lock.direct && begin_lock(which,0)) {
+        GameLock *info=describe(lock.d.lpSurface,lock.d.lPitch,which);
+        unlock_surface();
+        return info;
+    }
+    return shadow_descriptor(which);
+}
+
+static GameLock *lock_buffer(DWORD which)
+{
+    if (!begin_lock(which,0)) return NULL;
+    if (lock.direct) return describe(lock.d.lpSurface,lock.d.lPitch,which);
+    size_t bytes=r.logicalWidth*r.logicalHeight*sizeof(WORD);
+    if (!lock.before) lock.before=alloc_pixels(bytes);
+    if (!lock.before) { unlock_surface(); return NULL; }
+    region(FALSE,lock.shadow,r.logicalWidth*2,0,0,r.logicalWidth,r.logicalHeight,NULL);
+    memcpy(lock.before,lock.shadow,bytes);
+    return describe(lock.shadow,r.logicalWidth*2,which);
+}
+
 GameLock *API engineLock(void)
 {
-    if (!begin_lock(r.buffer,0)) return NULL;
-    GameLock *info=&lock.descriptor;
-    lock.direct=r.width==r.logicalWidth && r.height==r.logicalHeight && r.screen.dwGBitMask==0x7e0;
-    if (lock.direct) {
-        info->pixels=lock.d.lpSurface;
-        info->pitch=lock.d.lPitch;
-    } else {
-        size_t bytes=r.logicalWidth*r.logicalHeight*2;
-        if (!lock.shadow) lock.shadow=alloc_pixels(bytes);
-        if (!lock.before) lock.before=alloc_pixels(bytes);
-        if (!lock.shadow || !lock.before) { unlock_surface(); return NULL; }
-        region(FALSE,lock.shadow,r.logicalWidth*2,0,0,r.logicalWidth,r.logicalHeight,NULL);
-        memcpy(lock.before,lock.shadow,bytes);
-        info->pixels=lock.shadow;
-        info->pitch=r.logicalWidth*2;
-    }
-    info->format=10; /* RGB565 in the game's framebuffer descriptor. */
-    info->buffer=r.buffer;
-    return info;
+    return lock_buffer(r.buffer);
+}
+
+GameLock *API engineRequiredLock(void)
+{
+    GameLock *info=engineLock();
+    return info ? info : shadow_descriptor(r.buffer);
+}
+
+GameLock *API engineLockBuffer(unsigned buffer)
+{
+    /* The replay picker saves the visible background. A driver may reject
+       the front surface as a 3D target but still allow a DirectDraw lock.
+       Keep the last accepted render target and lock the requested surface. */
+    engineBuffer(buffer);
+    return lock_buffer(buffer-1);
 }
 
 BOOL API engineUnlock(GameLock *info)

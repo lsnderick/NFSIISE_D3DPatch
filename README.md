@@ -15,17 +15,20 @@ The game targets Pentium-class PCs running Windows 95, 98 or XP with DirectX 5 o
 
 ## Installation
 
-1. Download the ZIP from [Releases](https://github.com/lsnderick/NFSIISE_RE/releases/latest) and extract `NFSIISE_D3D_Patcher.exe`.
+1. Download the ZIP from [Releases](https://github.com/lsnderick/NFSIISE_D3DPatch/releases/latest) and extract `NFSIISE_D3D_Patcher.exe`.
 2. Run the patcher, click **Browse**, and select the writable game folder containing your original `NFS2SEA.EXE`.
 3. Click **Generate**. The patcher verifies the original and writes `NFS2SED3D.EXE` and `NFS2SED3D.INI` beside it.
 4. Insert the game CD and launch `NFS2SED3D.EXE`. If you use a shortcut, set its working directory to the game folder.
+5. Choose a fullscreen resolution and click **Play** or press **Enter**. Click **Cancel** or press **Esc** to exit.
 
-An existing INI is preserved. If a different generated EXE already exists, rename it and click **Generate** again. To return to the original renderer, launch the original EXE. To remove the patch, delete the generated EXE and INI.
+**Upgrading from an earlier version** — Rename your existing `NFS2SED3D.EXE`, then run the new patcher and click **Generate** in the same game folder. The patcher keeps your existing `NFS2SED3D.INI`.
+
+To return to the original renderer, launch the original EXE. To remove the patch, delete the generated EXE and INI.
 
 ## Features and settings
 
 - Native Direct3D 5 rendering for races and menus, with hardware texture mapping, depth buffering and fog.
-- Five fullscreen modes. Edit `Width` under `[Display]` in `NFS2SED3D.INI` and restart the game. Choose 640, 800, 1024, 1280 or 1600 for 640×480, 800×600, 1024×768, 1280×960 or 1600×1200 respectively.
+- Choose 640×480, 800×600, 1024×768, 1280×960 or 1600×1200 when the game starts. The game remembers your choice in `NFS2SED3D.INI` as `Width` under `[Display]` and selects it the next time you play.
 - Fourteen in-game brightness levels using the display driver's gamma controls where available.
 - A rotating track map that scales with the resolution, and support for saving settings and lap records on drives with more than 2 GiB free.
 

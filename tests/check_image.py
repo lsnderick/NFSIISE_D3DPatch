@@ -24,6 +24,12 @@ def check(original, linked, renderer):
     module = pefile.PE(str(renderer))
     assert not game.get_warnings(), game.get_warnings()
     assert retail.OPTIONAL_HEADER.AddressOfEntryPoint == game.OPTIONAL_HEADER.AddressOfEntryPoint
+    dialog = next(kind for kind in game.DIRECTORY_ENTRY_RESOURCE.entries if kind.id == 5)
+    template = next(item for item in dialog.directory.entries if item.id == 1)
+    leaf = template.directory.entries[0].data.struct
+    data = game.get_data(leaf.OffsetToData, leaf.Size)
+    assert struct.unpack_from("<H", data, 8)[0] == 4
+    assert all((s + "\0").encode("utf-16le") in data for s in ("&Play", "Cancel"))
     assert (game.OPTIONAL_HEADER.MajorSubsystemVersion, game.OPTIONAL_HEADER.MinorSubsystemVersion) == (4, 0)
     # The linked renderer reaches the graphics driver through DirectDraw.
     # Keep an external renderer loader out of the runtime dependencies.
@@ -57,8 +63,13 @@ def check(original, linked, renderer):
     relocations = [entry.rva for block in game.DIRECTORY_ENTRY_BASERELOC
                    for entry in block.entries if entry.type == 3]
     calls = {
+        "engineChooseResolution@0": (0xc33d1,),
         "engineHasDiskSpace@4": (0x5c73,),
         "engineHudLine@8": (0x28da5,),
+        "engineMenuFrame@12": (0xc33b1,),
+        "engineDescribeBuffer@4": (0x95e30,),
+        "engineLockBuffer@4": (0x95cf5,),
+        "engineRequiredLock@0": (0x95f37,),
         "engineState@8": (0x26c43, 0x26eea),
         "engineStepBrightness@8": (0x26e38,),
         "engineBrightnessLevel@4": (0xfd72,),
@@ -75,18 +86,37 @@ def check(original, linked, renderer):
     for address in (retail.OPTIONAL_HEADER.ImageBase, 0x600000):
         game.relocate_image(address)
         image = game.get_memory_mapped_image()
+        entry = game.OPTIONAL_HEADER.AddressOfEntryPoint
+        assert image[entry:entry+5] == b"\xe9" + struct.pack("<i", 0xc33d0-(entry+5))
+        assert image[0xc33d0] == 0x60 and image[0xc33d6:0xc33d8] == b"\x61\xe9"
+        original = entry+5 + struct.unpack("<i", retail.get_data(entry+1, 4))[0]
+        assert 0xc33dc + struct.unpack_from("<i", image, 0xc33d8)[0] == original
         records = struct.unpack_from("<35I", image, 0xd8c80)
         assert records[0] == address + 0x9d140
         assert records[1:] == tuple(address + exports["_engine" + n] if n else 0 for n in names)
         assert struct.unpack_from("<I", image, 0xb6d81)[0] == address + 0xb69aa
+        # The full-frame path needs all three pointers rebased. Unsupported
+        # drivers resume at the instruction following the original pushes.
+        guard = 0xc33a0
+        assert image[0x24e70:0x24e76] == b"\xe9" + struct.pack("<i", guard-0x24e75) + b"\x90"
+        for pos, target in ((2, 0xd2aa0), (8, 0xd2b40), (13, 0xd905c)):
+            assert struct.unpack_from("<I", image, guard+pos)[0] == address+target
+        assert image[guard+22:guard+34] == b"\x85\xc0\x61\x74\x01\xc3\x53\x51\x52\x56\x57\x55"
+        assert image[guard+34:guard+39] == b"\xe9" + struct.pack("<i", 0x24e76-(guard+39))
         # Logos are uploaded at menu entry, outside the animation loop.
         setup = relative_target(image, 0xc192)
+        player_one, player_two = struct.unpack_from("<II", image, 0xd1dc4)
+        players = [struct.unpack_from("<I", image, slot-address+4)[0] for slot in (player_one,player_two)]
+        showcase_links = [struct.unpack_from("<I", image, menu-address+32)[0] for menu in players]
+        assert showcase_links[0] == showcase_links[1]
+        showcase = struct.unpack_from("<I", image, showcase_links[0]-address+4)[0]
         assert relative_target(image, setup) == 0x5690
         assert image[setup+5:setup+11] == b"\x81\xfe" + struct.pack("<I", address + 0xd090c)
-        assert image[setup+11:setup+14] == b"\x75\x15\x60"
-        assert image[setup+14:setup+28] == image[0xc629:0xc637]
-        assert relative_target(image, setup+28) == relative_target(image, 0xc637) == 0xb6b4
-        assert image[setup+33:setup+35] == b"\x61\xc3"
+        assert image[setup+11:setup+23] == b"\x74\x0c\x81\x3d" + struct.pack("<II", address+0xd0348, showcase)
+        assert image[setup+23:setup+26] == b"\x75\x15\x60"
+        assert image[setup+26:setup+40] == image[0xc629:0xc637]
+        assert relative_target(image, setup+40) == relative_target(image, 0xc637) == 0xb6b4
+        assert image[setup+45:setup+47] == b"\x61\xc3"
         # The Location menu links identify its three children in display order.
         # Only the Track Info path also matches when the destination differs.
         location = address + 0xd090c
@@ -94,7 +124,8 @@ def check(original, linked, renderer):
         info, records_menu, stats = (struct.unpack_from("<I", image, p-address+4)[0] for p in options)
         assert image[0xc229:0xc22e] == b"\xa1" + struct.pack("<I", address + 0xd0348)
         pos = relative_target(image, 0xc22e)
-        expected = (b"\x3d" + struct.pack("<I", info) + b"\x75\x01\xc3"
+        expected = (b"\x3d" + struct.pack("<I", showcase) + b"\x75\x01\xc3"
+                    + b"\x3d" + struct.pack("<I", info) + b"\x75\x01\xc3"
                     + b"\x81\xfe" + struct.pack("<I", location) + b"\x74\x01\xc3"
                     + b"\x3d" + struct.pack("<I", records_menu) + b"\x75\x01\xc3"
                     + b"\x3d" + struct.pack("<I", stats) + b"\xc3")

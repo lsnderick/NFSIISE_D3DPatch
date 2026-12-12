@@ -20,6 +20,17 @@ void *memset(void *dst, int c, size_t n)
 int memcmp(const void *a, const void *b, size_t n)
 {
     const unsigned char *p = a, *q = b;
+    /* Most framebuffer rows and blank tiles compare equal. Use unaligned
+       x86 word loads, then find the first differing byte in memory order. */
+    while (n>=4) {
+        DWORD left, right;
+        __builtin_memcpy(&left,p,4);
+        __builtin_memcpy(&right,q,4);
+        if (left!=right) break;
+        p+=4;
+        q+=4;
+        n-=4;
+    }
     while (n--) {
         if (*p != *q) return (int)*p - *q;
         ++p;

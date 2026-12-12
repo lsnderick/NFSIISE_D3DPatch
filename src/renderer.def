@@ -1,5 +1,6 @@
 LIBRARY NFS2D3D
 EXPORTS
+    "_engineChooseResolution@0"="_engineChooseResolution@0"
     "_engineHasDiskSpace@4"="_engineHasDiskSpace@4"
     "_engineHudLine@8"="_engineHudLine@8"
     "_engineProbe@0"="_engineProbe@0"
@@ -19,6 +20,9 @@ EXPORTS
     "_engineState@8"="_engineState@8"
     "_engineSelectTexture@4"="_engineSelectTexture@4"
     "_engineLock@0"="_engineLock@0"
+    "_engineDescribeBuffer@4"="_engineDescribeBuffer@4"
+    "_engineRequiredLock@0"="_engineRequiredLock@0"
+    "_engineLockBuffer@4"="_engineLockBuffer@4"
     "_engineUnlock@4"="_engineUnlock@4"
     "_engineRead@20"="_engineRead@20"
     "_engineWrite@20"="_engineWrite@20"
@@ -34,6 +38,7 @@ EXPORTS
     "_effectFogColor@4"="_effectFogColor@4"
     "_effectFogCurve@8"="_effectFogCurve@8"
     "_engineQuad@16"="_engineQuad@16"
+    "_engineMenuFrame@12"="_engineMenuFrame@12"
     "_engineTrackLogoGrid@8"="_engineTrackLogoGrid@8"
     "_engineQuadList@12"="_engineQuadList@12"
     "_engineQuadStrip@12"="_engineQuadStrip@12"

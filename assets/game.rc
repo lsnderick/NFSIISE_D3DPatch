@@ -1,1 +1,12 @@
 1 ICON "NFS2SEA.ICO"
+
+1 DIALOG 0, 0, 192, 63
+STYLE 0x80C808C0
+CAPTION "NFS II SE Direct3D"
+FONT 8, "MS Sans Serif"
+BEGIN
+    LTEXT "Screen &resolution", -1, 10, 13, 68, 10
+    COMBOBOX 100, 82, 10, 100, 80, 0x50210003
+    DEFPUSHBUTTON "&Play", 1, 76, 37, 50, 16
+    PUSHBUTTON "Cancel", 2, 132, 37, 50, 16
+END

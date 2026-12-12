@@ -129,7 +129,20 @@ def bind_engine(game, out, symbols, relocs):
             code+=jump(start+len(code),resume)
         replace(start,end,code,0x90)
 
-    # The Location menu rebuilds its texture slots when a submenu closes.
+    # Show the dialog once, before the retail runtime initializes the display.
+    # Resume the original startup jump with the incoming registers intact.
+    entry = base + game.OPTIONAL_HEADER.AddressOfEntryPoint
+    startup, chooser = 0x4ae958, 0x4c33d0
+    if out[offset(entry):offset(entry)+5] != jump(entry, startup):
+        raise ValueError("Unexpected game startup jump.")
+    code = b"\x60" + call(chooser+1, "engineChooseResolution@0") + b"\x61"
+    code += jump(chooser+len(code), startup)
+    if any(out[offset(chooser):offset(chooser)+len(code)]):
+        raise ValueError("Unexpected data in startup padding.")
+    replace(chooser, chooser+len(code), code)
+    replace(entry, entry+5, jump(entry, chooser))
+
+    # Location and the return from Showcase rebuild the menu texture slots.
     # Populate its transparent logo images before the intro draws its first
     # quad. The interactive menu normally populates them only after the slide.
     # This entry uses the verified zero padding at the end of the retail code.
@@ -137,8 +150,10 @@ def bind_engine(game, out, symbols, relocs):
     menu_init = 0x40c192
     build_logos = 0x40b6b4
     location = 0x4d090c
+    previous, showcase = 0x4d0348, 0x4d0d64
     code = bytearray(call_address(setup, 0x405690))  # original menu setup
     code += b"\x81\xfe" + struct.pack("<I", location)  # cmp esi, Location
+    code += b"\x74\x0c\x81\x3d" + struct.pack("<II", previous, showcase)
     skip = len(code)
     code += b"\x75\x00\x60"  # other menus return; save the Watcom registers
     # Use the interactive menu's own arguments: EAX=1, EDX=2000, ECX=ESI, EBX=0.
@@ -148,25 +163,25 @@ def bind_engine(game, out, symbols, relocs):
     if any(out[offset(setup):offset(setup) + len(code)]):
         raise ValueError("Unexpected data in the menu setup padding.")
     replace(setup, setup + len(code), code)
-    relocs.add(setup + 7 - base)
+    relocs.update(setup + operand - base for operand in (7, 15, 19))
     replace(menu_init, menu_init + 5, call_address(menu_init, setup))
 
-    # The fade and slide both read the world map from background layer 1.
+    # The fade and slide both read the main menu background from layer 1.
     # Reuse the Track Info upload when returning to Location from Records or
     # Personal Statistics. Statistics can also lead back to a different menu.
     check = 0x4c3330
     site = 0x40c229
-    previous = 0x4d0348
     track_info, records, statistics = 0x4d075c, 0x4d0830, 0x4d0710
     # EAX is assigned on both paths of the existing JNE after this call.
     replace(site, site + 10, b"\xa1" + struct.pack("<I", previous) + call_address(site + 5, check))
     relocs.add(site + 1 - base)
-    # Return with ZF set for Track Info, or for either other child when the
-    # destination in ESI is Location. The caller retains its original JNE.
+    # Showcase and Track Info replace the menu archive. Records and Statistics
+    # only need this upload when returning to Location.
     code = bytearray()
     operands = []
     for compare, menu, continue_if in (
-            (b"\x3d", track_info, 0x75), (b"\x81\xfe", location, 0x74),
+            (b"\x3d", showcase, 0x75), (b"\x3d", track_info, 0x75),
+            (b"\x81\xfe", location, 0x74),
             (b"\x3d", records, 0x75), (b"\x3d", statistics, None)):
         code.extend(compare)
         operands.append(len(code))
@@ -201,6 +216,25 @@ def bind_engine(game, out, symbols, relocs):
         relocs.add(guard + 3 - base)
         replace(draw, draw + len(prologue), jump(draw, guard), 0x90)
 
+    # Only the full-screen software menu compositor takes this entry point.
+    # Preserve the original tile loop for drivers without a usable page.
+    draw, guard = 0x424e70, 0x4c33a0
+    prologue = b"\x53\x51\x52\x56\x57\x55"
+    if out[offset(draw):offset(draw)+len(prologue)] != prologue:
+        raise ValueError("Unexpected full-screen menu entry.")
+    code = bytearray(b"\x60\x68" + struct.pack("<I", 0x4d2aa0))  # pushad; quad
+    code += b"\xff\x35" + struct.pack("<I", 0x4d2b40)  # scratch texture
+    code += b"\x68" + struct.pack("<I", 0x4d905c)  # active menu window
+    code += call(guard + len(code), "engineMenuFrame@12")
+    code += b"\x85\xc0\x61\x74\x01\xc3"  # test eax; popad; jz fallback; ret
+    code += prologue
+    code += jump(guard + len(code), draw + len(prologue))
+    if any(out[offset(guard):offset(guard)+len(code)]):
+        raise ValueError("Unexpected data in menu frame padding.")
+    replace(guard, guard + len(code), code)
+    relocs.update(guard + operand - base for operand in (2, 8, 13))
+    replace(draw, draw + len(prologue), jump(draw, guard), 0x90)
+
     # Track Info has already uploaded the selected track's 'rec6' emblem
     # into its own 256 x 256 texture. Use the track-change wipe on entry as
     # well. Both routes then load 'sldr' and 'back' and play the usual reveal.
@@ -224,6 +258,14 @@ def bind_engine(game, out, symbols, relocs):
     replace(0x405c70, 0x405cd2, prefix + call(0x405c73, "engineHasDiskSpace@4") + b"\x5a\x59\xc3")
     # Flat-color HUD lines include the four offset strokes of the course map.
     invoke(0x428da5, 0x428dab, "engineHudLine@8")
+
+    # Window setup reads only the two descriptor fields. The separate
+    # drawing paths respectively check for failure or require a valid lock.
+    invoke(0x495e30, 0x495e3c, "engineDescribeBuffer@4")
+    replace(0x495e44, 0x495e45, b"", 0x90)  # no descriptor to unlock
+    replace(0x495e48, 0x495e4e, b"", 0x90)
+    invoke(0x495cf5, 0x495d01, "engineLockBuffer@4")
+    invoke(0x495f37, 0x495f3d, "engineRequiredLock@0")
 
     # Keep the installed DirectX version check and its output field.
     replace(0x42e99d,0x42e9bb,b"\x89\x54\x24\x48\xeb\x18")

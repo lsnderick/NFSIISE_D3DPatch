@@ -8,13 +8,15 @@ enum { RGB332=0, PAL8=2, ARGB1555=3, RGB565=4, ARGB4444=7, AI44=8, AP88=9 };
 
 struct Texture {
     struct Texture *next;
-    DWORD used, paletteId, lastKey, bytes;
+    struct Texture *older;
+    DWORD paletteId, lastKey, bytes;
     float scaleU, scaleV;
     int width, height, format;
     BYTE *source;
     IDirectDrawSurface *surface;
     D3DTEXTUREHANDLE handle;
     BYTE uploaded, keyed, requiresStaging, indexed8, preferRGB;
+    struct Texture *newer;
 };
 /* The front end allocates separate handles for its 32 x 32 tiles. Blank
    ARGB1555 tiles can share both the recovery pixels and the Direct3D surface.
@@ -22,17 +24,24 @@ struct Texture {
 static BYTE blankPixels[32*32*2];
 static Texture blankTile = {.width=32, .height=32, .format=ARGB1555,
                             .bytes=sizeof(blankPixels), .source=blankPixels};
+/* One disposable video surface for the software-composited menu. It borrows
+   the current frame only during upload and needs no recovery pixel buffer. */
+static Texture menuPage = {.width=MENU_PAGE, .height=MENU_PAGE, .format=RGB565,
+                           .scaleU=1.0f/255, .scaleV=1.0f/255};
+static unsigned pageColumns;
+static BOOL pageDisabled;
 static Texture *textures, *selected;
+static Texture *oldest, *newest;
 static DWORD reservedBytes;
 static struct { DWORD colors[256], id; IDirectDrawPalette *dd; } palettes[16];
-static unsigned slot, serial, clockTick;
+static unsigned slot, serial;
 /* Opaque, one-bit alpha, four-bit alpha and eight-bit alpha. */
 static const unsigned alphaBits[] = {0,1,4,8};
 static DDPIXELFORMAT formats[4], indexedFormat;
 static int formatScores[4];
 static DWORD packedPalette[256], packedId;
 static BOOL paletteReady;
-BOOL textureDirty, blankTexture;
+BOOL textureDirty, blankTexture, textureUnavailable, retryTexture, clampPending;
 
 static unsigned format_class(int format)
 {
@@ -83,8 +92,30 @@ void texture_formats(void)
     paletteReady=FALSE;
     IDirect3DDevice2_EnumTextureFormats(r.device,enum_format,NULL);
 }
+/* Only resident surfaces participate in eviction. A texture can keep its
+   recovery image and logical handle long after leaving this list. */
+static void unlink_resident(Texture *t)
+{
+    if (t->older) t->older->newer=t->newer;
+    else if (oldest==t) oldest=t->newer;
+    if (t->newer) t->newer->older=t->older;
+    else if (newest==t) newest=t->older;
+    t->older=t->newer=NULL;
+}
+
+static void touch_resident(Texture *t)
+{
+    if (t==newest) return;
+    if (t->newer) unlink_resident(t);
+    t->older=newest;
+    if (newest) newest->newer=t;
+    else oldest=t;
+    newest=t;
+}
+
 static void drop_gpu(Texture *t)
 {
+    unlink_resident(t);
     if (t->handle && t==selected) state(D3DRENDERSTATE_TEXTUREHANDLE,0);
     DROP(t->surface);
     t->handle=0;
@@ -97,7 +128,7 @@ int API engineResetTextures(void)
     end_scene();
     if (selected) state(D3DRENDERSTATE_TEXTUREHANDLE,0);
     selected=NULL;
-    blankTexture=FALSE;
+    blankTexture=textureUnavailable=retryTexture=FALSE;
     while (textures) {
         Texture *t=textures;
         textures=t->next;
@@ -106,6 +137,9 @@ int API engineResetTextures(void)
         free_bytes(t);
     }
     drop_gpu(&blankTile);
+    drop_gpu(&menuPage);
+    pageDisabled=FALSE;
+    menuPage.requiresStaging=FALSE;
     for (unsigned i=0;i<16;++i) DROP(palettes[i].dd);
     blankTile.requiresStaging=FALSE;
     reservedBytes=0;
@@ -116,21 +150,20 @@ void texture_cleanup(void)
 {
     engineResetTextures();
     textureDirty=FALSE;
-    serial=clockTick=slot=0;
+    serial=slot=0;
     memset(palettes,0,sizeof(palettes));
 }
 void texture_lost(void)
 {
     if (selected) state(D3DRENDERSTATE_TEXTUREHANDLE,0);
-    drop_gpu(&blankTile);
-    for (Texture *t=textures;t;t=t->next) drop_gpu(t);
+    while (oldest) drop_gpu(oldest);
     textureDirty=TRUE;
 }
 static BOOL evict(Texture *protect)
 {
-    Texture *old=blankTile.surface && protect!=&blankTile ? &blankTile : NULL;
-    for (Texture *t=textures;t;t=t->next)
-        if (t!=protect && t->surface && (!old || clockTick-t->used>clockTick-old->used)) old=t;
+    /* Reclaim the disposable menu page before evicting reusable artwork. */
+    Texture *old=menuPage.surface ? &menuPage : oldest;
+    if (old && old==protect) old=old->newer;
     if (!old) return FALSE;
     end_scene();
     /* Selection is deferred until the next draw. The driver can still
@@ -292,9 +325,37 @@ static HRESULT load_from_system_memory(IDirectDrawSurface *dest, IDirectDrawSurf
     return hr;
 }
 
+/* Give each tile its own clamped border. Bilinear filtering then sees the
+   same edge texels as on the individual 32 x 32 Direct3D textures. */
+static void write_menu_page(const DDSURFACEDESC *lock)
+{
+    const WORD *src=(const WORD *)menuPage.source;
+    BYTE *dst=lock->lpSurface;
+    for (unsigned y=0;y<MENU_ROWS;++y) {
+        for (unsigned line=0;line<MENU_CELL;++line) {
+            unsigned row=line==0 ? 0 : line==MENU_CELL-1 ? MENU_TILE-1 : line-1;
+            const WORD *in=src+(y*MENU_TILE+row)*640;
+            /* Leave one extra texel before the border to align DWORD copies. */
+            WORD *out=(WORD *)dst+MENU_INSET-1;
+            for (unsigned x=0;x<pageColumns;++x) {
+                out[0]=in[0];
+                memcpy(out+1,in,MENU_TILE*sizeof(WORD));
+                out[MENU_CELL-1]=in[MENU_TILE-1];
+                in+=MENU_TILE;
+                out+=MENU_CELL;
+            }
+            dst+=lock->lPitch;
+        }
+    }
+}
+
 static void write_pixels(const Texture *t, const DDPIXELFORMAT *fmt, const DDSURFACEDESC *lock,
                          int w, int h)
 {
+    if (t==&menuPage) {
+        write_menu_page(lock);
+        return;
+    }
     BYTE *line=lock->lpSurface;
     BOOL indexed=fmt==&indexedFormat;
     BOOL direct=indexed || native_layout(fmt,t->format);
@@ -351,7 +412,7 @@ static BOOL upload(Texture *t,const DDPIXELFORMAT *fmt,IDirectDrawPalette *palet
     if (!t->surface) {
         do {
             hr=IDirectDraw2_CreateSurface(r.dd,&d,&t->surface,NULL);
-        } while ((hr==DDERR_OUTOFVIDEOMEMORY || hr==E_OUTOFMEMORY) && evict(t));
+        } while ((hr==DDERR_OUTOFVIDEOMEMORY || hr==E_OUTOFMEMORY) && t!=&menuPage && evict(t));
         if (FAILED(hr)) return FALSE;
     }
     if (palette && !t->indexed8 && FAILED(IDirectDrawSurface_SetPalette(t->surface,palette))) {
@@ -404,20 +465,17 @@ static BOOL upload(Texture *t,const DDPIXELFORMAT *fmt,IDirectDrawPalette *palet
     return TRUE;
 }
 
-void texture_bind(void)
+static BOOL bind_selected(Texture *t)
 {
-    Texture *t=selected;
     if (t && t->source==blankPixels) t=&blankTile;
-    textureDirty=FALSE;
-    if (!r.textured || !t || !t->source || !r.device) { state(D3DRENDERSTATE_TEXTUREHANDLE,0); return; }
-    t->used=++clockTick;
+    if (!r.textured || !t || !t->source || !r.device) return bind_texture_handle(0);
     const DDPIXELFORMAT *fmt=&formats[format_class(t->format)];
     BOOL paletteChanged=(t->format==PAL8 || t->format==AP88) && t->paletteId!=palettes[slot].id;
     /* An RGB color key can match several unrelated palette indices. A texture
        that needs keying or a changing palette uses the original RGB path. */
     if (t->indexed8 && (paletteChanged || !key_disabled())) {
         end_scene();
-        if (!bind_texture_handle(0)) { textureDirty=TRUE; return; }
+        if (!bind_texture_handle(0)) return FALSE;
         drop_gpu(t);
         t->preferRGB=TRUE;
     }
@@ -429,28 +487,48 @@ void texture_bind(void)
             ready=palette && upload(t,&indexedFormat,palette);
             if (!ready) t->preferRGB=TRUE;
         }
-        if (!ready && !upload(t,fmt,NULL)) { state(D3DRENDERSTATE_TEXTUREHANDLE,0); return; }
+        if (!ready && !upload(t,fmt,NULL)) return FALSE;
     }
+    touch_resident(t);
     if (t->indexed8) {
-        if (bind_texture_handle(t->handle)) return;
+        if (bind_texture_handle(t->handle)) return TRUE;
         end_scene();
-        if (!bind_texture_handle(0)) { textureDirty=TRUE; return; }
+        if (!bind_texture_handle(0)) return FALSE;
         drop_gpu(t);
         t->preferRGB=TRUE;
-        if (!upload(t,fmt,NULL)) return;
+        if (!upload(t,fmt,NULL)) return FALSE;
+        touch_resident(t);
     }
-    if (!t->keyed || r.key!=t->lastKey) {
+    if ((!t->keyed || r.key!=t->lastKey) && !key_disabled()) {
         DWORD pixel=pack(fmt,r.key)&~fmt->dwRGBAlphaBitMask;
         DDCOLORKEY ck={pixel,pixel};
         flush();
-        IDirectDrawSurface_SetColorKey(t->surface,DDCKEY_SRCBLT,&ck);
-        t->lastKey=r.key; t->keyed=TRUE;
+        HRESULT hr=IDirectDrawSurface_SetColorKey(t->surface,DDCKEY_SRCBLT,&ck);
+        t->keyed=SUCCEEDED(hr);
+        if (t->keyed) t->lastKey=r.key;
+        else retryTexture=TRUE;
     }
-    state(D3DRENDERSTATE_TEXTUREHANDLE,t->handle);
+    if (bind_texture_handle(t->handle)) return TRUE;
+    end_scene();
+    return bind_texture_handle(t->handle);
+}
+
+void texture_bind(void)
+{
+    /* Retire a failed batch before accepting a new handle. Retry on the
+       next selection or frame instead of re-uploading for every triangle. */
+    if (textureUnavailable) flush();
+    retryTexture=FALSE;
+    textureDirty=FALSE;
+    if (!bind_selected(selected)) {
+        flush();
+        textureUnavailable=retryTexture=TRUE;
+    } else textureUnavailable=FALSE;
 }
 int API engineSelectTexture(Texture *t)
 {
     BOOL textured=t!=NULL;
+    if (retryTexture) textureDirty=TRUE;
     if (selected!=t) {
         selected=t;
         blankTexture=t && t->source==blankPixels && formats[1].dwRGBAlphaBitMask;
@@ -475,13 +553,33 @@ BOOL select_track_logo(Texture *logo)
     if (!logo || !logo->source || !r.device) return FALSE;
     engineSelectTexture(logo);
     if (textureDirty) texture_bind();
-    return logo->uploaded && logo->handle && bind_texture_handle(logo->handle);
+    return !textureUnavailable && logo->uploaded && logo->handle;
+}
+
+BOOL select_menu_page(const WORD *pixels, unsigned columns)
+{
+    if (pageDisabled || !native_layout(&formats[0],RGB565) ||
+        texture_size(MENU_PAGE,r.caps.dwMinTextureWidth,r.caps.dwMaxTextureWidth)!=MENU_PAGE ||
+        texture_size(MENU_PAGE,r.caps.dwMinTextureHeight,r.caps.dwMaxTextureHeight)!=MENU_PAGE)
+        return FALSE;
+    pageColumns=columns;
+    menuPage.source=(BYTE *)pixels;
+    menuPage.uploaded=FALSE;
+    textureDirty=TRUE;
+    engineSelectTexture(&menuPage);
+    if (textureDirty) texture_bind();
+    menuPage.source=NULL;
+    if (!textureUnavailable && menuPage.uploaded) return TRUE;
+    pageDisabled=TRUE;
+    drop_gpu(&menuPage);
+    return FALSE;
 }
 
 void API effectKeyEnabled(BOOL on)
 {
+    BOOL wasDisabled=key_disabled();
     state(D3DRENDERSTATE_COLORKEYENABLE,!!on);
-    if (on && selected && selected->indexed8) textureDirty=TRUE;
+    if (on && selected && wasDisabled) textureDirty=TRUE;
 }
 
 void API effectKeyColor(DWORD color)
@@ -491,6 +589,7 @@ void API effectKeyColor(DWORD color)
 
 void texture_address(DWORD u,DWORD v)
 {
+    clampPending=FALSE;
     if (r.caps.dpcTriCaps.dwTextureAddressCaps&D3DPTADDRESSCAPS_INDEPENDENTUV) {
         state(D3DRENDERSTATE_TEXTUREADDRESSU,u);
         state(D3DRENDERSTATE_TEXTUREADDRESSV,v);
@@ -498,4 +597,6 @@ void texture_address(DWORD u,DWORD v)
 }
 
 void API effectWrap(void)  { texture_address(D3DTADDRESS_WRAP,D3DTADDRESS_WRAP); }
-void API effectClamp(void) { texture_address(D3DTADDRESS_CLAMP,D3DTADDRESS_CLAMP); }
+/* The next material may immediately request wrap again. Restore clamp
+   only at the next actual draw or at the scene boundary. */
+void API effectClamp(void) { clampPending=TRUE; }
