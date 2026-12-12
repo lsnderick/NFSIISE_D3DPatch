@@ -1,6 +1,6 @@
 # Need for Speed II SE Direct3D Patcher
 
-Play the **USA edition of Need for Speed II Special Edition** on a Windows 95, 98 or XP PC with a Direct3D graphics card. This standalone Win32 patcher creates a separate game executable with a built-in Direct3D 5 renderer for both menus and races.
+This standalone Win32 patcher creates a separate game executable for **USA edition of Need for Speed II Special Edition** with a built-in Direct3D 5 renderer for both menus and races.
 
 The patcher verifies your original `NFS2SEA.EXE` and uses it to build `NFS2SED3D.EXE` in the same folder. Both executables use the cars, tracks, menus, music and save files from your installation. You can launch either version at any time.
 
@@ -9,7 +9,7 @@ The patcher verifies your original `NFS2SEA.EXE` and uses it to build `NFS2SED3D
 ## Features
 
 - Native Direct3D 5 rendering with hardware texture mapping, depth buffering and fog.
-- Five fullscreen resolutions from 640×480 to 1600×1200, with a rotating track map that scales to match.
+- Five fullscreen resolutions from 640×480 to 1600×1200.
 - Fourteen in-game brightness levels using the display driver's gamma controls where available.
 - Support for saving game settings and lap records on drives with more than 2 GiB of free space.
 
