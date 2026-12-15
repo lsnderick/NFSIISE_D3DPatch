@@ -1,0 +1,55 @@
+name: Build and publish patcher
+
+on:
+  push:
+    branches: [main]
+    paths: [release/manifest.json]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: publish-patcher
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and verify the renderer and patcher
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tools"
+          source "$RUNNER_TEMP/tools/bin/activate"
+          python -m pip install ziglang==0.13.0 pefile==2024.8.26
+          export PATH="$(python -c 'import ziglang, pathlib; print(pathlib.Path(ziglang.__file__).parent)'):$PATH"
+          python tools/build_patcher.py --from-release
+          python -m zipfile -t build/NFSIISE_D3D_Patcher.zip
+      - name: Publish the verified ZIP and check the download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(jq -er .tag release/manifest.json)
+          asset="NFSIISE_D3D_Patcher_$tag.zip"
+          mv build/NFSIISE_D3D_Patcher.zip "build/$asset"
+          if gh release view "$tag" --json targetCommitish,isDraft > "$RUNNER_TEMP/release.json"; then
+            jq -e --arg sha "$GITHUB_SHA" '.targetCommitish == $sha' "$RUNNER_TEMP/release.json"
+            if jq -e .isDraft "$RUNNER_TEMP/release.json"; then
+              gh release upload "$tag" "build/$asset" --clobber
+              gh release edit "$tag" --draft=false --latest
+            fi
+          else
+            gh release create "$tag" "build/$asset" --target "$GITHUB_SHA" --latest \
+              --title "Need for Speed II SE Direct3D Patcher $tag" \
+              --notes "Standalone Direct3D 5 patcher for the USA edition of Need for Speed II Special Edition. Extract $asset, run NFSIISE_D3D_Patcher.exe, select the folder containing your original NFS2SEA.EXE and click **Generate**. Start NFS2SED3D.EXE to choose a resolution and play.
+
+          [Installation and upgrade instructions](https://github.com/$GITHUB_REPOSITORY#installation)"
+          fi
+          gh release download "$tag" --pattern "$asset" --dir "$RUNNER_TEMP/download"
+          expected=$(jq -er .patcher_sha256 release/manifest.json)
+          test "$(unzip -Z1 "$RUNNER_TEMP/download/$asset")" = NFSIISE_D3D_Patcher.exe
+          unzip -p "$RUNNER_TEMP/download/$asset" | sha256sum | grep -F "$expected"
+          gh release view "$tag" --json url,isDraft,isPrerelease,assets

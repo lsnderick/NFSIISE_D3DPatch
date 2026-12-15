@@ -1,0 +1,8 @@
+{
+  "tag": "v1.2",
+  "source_size": 975360,
+  "target_size": 1025024,
+  "target_sha256": "257e232c5dc747c9b134ee9158933f99fd5ac71d36db3d64463705aae9013a80",
+  "renderer_sha256": "75ac70c67cd4297e34567b41cbed4ef7385e83a70c785023e30c6a6edee05b40",
+  "patcher_sha256": "7f057e7c6f3689dd482fb82d9adff29297c6cc820278fe26fcf18ad50372a750"
+}
