@@ -130,20 +130,20 @@ static unsigned q_bits(float q)
     return bits.u;
 }
 
-static float vertex_depth(float z, unsigned bits)
+static float vertex_depth(float z, float q)
 {
-    if (r.depthMode==2) {
-        if (bits>0x3f800000) bits=0x3f800000;
-        if (bits<0x37800000) bits=0x37800000;
-        z=(float)(0x3f800000u-bits)*(1.0f/134217728.0f);
-    } else z *= 1.0f/65535.0f;
+    /* The game clips at q=1 near the camera. Reciprocal distance is
+       affine in screen space, so Direct3D interpolates the same depth
+       across a plane regardless of its triangulation or clipping. */
+    if (r.depthMode==2) z=1.0f-q;
+    else z *= 65536.0f/65535.0f;
     z += r.bias*(1.0f/65535.0f);
     return z<0?0:z>1?1:z;
 }
 
-static void vertex_colors(D3DTLVERTEX *out, DWORD color, unsigned bits)
+static void vertex_colors(D3DTLVERTEX *out, DWORD color, float q)
 {
-    unsigned f=r.fogMode==1 ? color>>24 : r.fogMode ? fog_amount(bits) : 0;
+    unsigned f=r.fogMode==1 ? color>>24 : r.fogMode ? fog_amount(q_bits(q)) : 0;
     out->specular=(255u-f)<<24;
     if (f && !vertexFog) {
         unsigned red=(((color>>16)&255)*(255-f)+((fogColor>>16)&255)*f+127)/255;
@@ -157,17 +157,16 @@ static void vertex_colors(D3DTLVERTEX *out, DWORD color, unsigned bits)
 static void prepare_vertex(D3DTLVERTEX *out, const Corner *c)
 {
     const EngineVertex *v=c->v;
-    unsigned bits=q_bits(v->q);
     out->sx=(c->x.f-SNAP)*r.scaleX-0.5f;
     out->sy=(c->y.f-SNAP)*r.scaleY-0.5f;
-    out->sz=vertex_depth(v->z*65536.0f,bits);
+    out->sz=vertex_depth(v->z,v->q);
     out->rhw=v->q>0?v->q:1.0f;
     out->tu=out->tv=0;
     if (r.textured && v->q>0) {
         out->tu=v->u*r.nativeU;
         out->tv=v->v*r.nativeV;
     }
-    vertex_colors(out,v->color,bits);
+    vertex_colors(out,v->color,v->q);
 }
 
 static void prepare_draw_state(void)
@@ -206,7 +205,7 @@ typedef struct {
 static ClipVertex clip_vertex(const Corner *c)
 {
     const EngineVertex *v=c->v;
-    ClipVertex p={c->x.f,c->y.f,v->z*65536.0f,v->q,
+    ClipVertex p={c->x.f,c->y.f,v->z,v->q,
                   v->u*(255.0f*v->q),v->v*(255.0f*v->q),
                   (float)((v->color>>16)&255),(float)((v->color>>8)&255),
                   (float)(v->color&255),(float)(v->color>>24)};
@@ -234,10 +233,9 @@ static ClipVertex intersect(const ClipVertex *a, const ClipVertex *b, unsigned e
 static void emit_clipped(const ClipVertex *v)
 {
     D3DTLVERTEX *out=&batch[count++];
-    unsigned bits=q_bits(v->q);
     out->sx=(v->x-SNAP)*r.scaleX-0.5f;
     out->sy=(v->y-SNAP)*r.scaleY-0.5f;
-    out->sz=vertex_depth(v->z,bits);
+    out->sz=vertex_depth(v->z,v->q);
     out->rhw=v->q>0?v->q:1.0f;
     out->tu=out->tv=0;
     if (r.textured && v->q>0) {
@@ -247,7 +245,7 @@ static void emit_clipped(const ClipVertex *v)
     }
     DWORD color=(byte_value(v->alpha)<<24)|(byte_value(v->red)<<16)|
                 (byte_value(v->green)<<8)|byte_value(v->blue);
-    vertex_colors(out,color,bits);
+    vertex_colors(out,color,v->q);
 }
 
 static void clipped_triangle(const Corner *a, const Corner *b, const Corner *c, unsigned edges)
