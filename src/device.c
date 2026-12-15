@@ -9,7 +9,7 @@ static DWORD initialCoop;
 static const char *stage;
 static DWORD states[64];
 static BYTE valid[64];
-static const DWORD widths[] = {640,800,1024,1280,1600};
+static const DWORD widths[] = {640,800,1024,1152,1280,1600,2048};
 static DWORD displayWidth = 640;
 
 void reset_states(void) { memset(valid, 0, sizeof(valid)); }

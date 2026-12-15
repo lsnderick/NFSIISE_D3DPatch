@@ -9,7 +9,7 @@ The patcher verifies your original `NFS2SEA.EXE` and uses it to build `NFS2SED3D
 ## Features
 
 - Native Direct3D 5 rendering with hardware texture mapping, depth buffering and fog.
-- Five fullscreen resolutions from 640×480 to 1600×1200.
+- Seven fullscreen resolutions from 640×480 to 2048×1536.
 - Fourteen in-game brightness levels using the display driver's gamma controls where available.
 - Support for saving game settings and lap records on drives with more than 2 GiB of free space.
 
@@ -55,8 +55,10 @@ The game stores the selected width under `[Display]` in `NFS2SED3D.INI` and pres
 | 640×480 (default) | `Width=640` |
 | 800×600 | `Width=800` |
 | 1024×768 | `Width=1024` |
+| 1152×864 | `Width=1152` |
 | 1280×960 | `Width=1280` |
 | 1600×1200 | `Width=1600` |
+| 2048×1536 | `Width=2048` |
 
 Higher resolutions require more video memory. The modes you can use depend on your graphics card and driver. If the game cannot open a higher resolution, it retries at 640×480. Menus and videos retain their original level of detail at every resolution.
 

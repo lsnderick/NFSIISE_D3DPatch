@@ -6,7 +6,7 @@ CAPTION "NFS II SE Direct3D"
 FONT 8, "MS Sans Serif"
 BEGIN
     LTEXT "Screen &resolution", -1, 10, 13, 68, 10
-    COMBOBOX 100, 82, 10, 100, 80, 0x50210003
+    COMBOBOX 100, 82, 10, 100, 100, 0x50210003
     DEFPUSHBUTTON "&Play", 1, 76, 37, 50, 16
     PUSHBUTTON "Cancel", 2, 132, 37, 50, 16
 END
