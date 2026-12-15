@@ -142,6 +142,30 @@ def bind_engine(game, out, symbols, relocs):
     replace(chooser, chooser+len(code), code)
     replace(entry, entry+5, jump(entry, chooser))
 
+    # Leave the game's shared fixed-point math intact. Only the two axes
+    # of the target-facing camera need more precise normalization. Reuse
+    # the former negative-distance branch for the Watcom register adapter.
+    adapter = 0x44c3e0
+    code = b"\x51\x52\x50" + call(adapter+3, "engineNormalizeCameraAxis@4")
+    replace(adapter, 0x44c3fb, code + b"\x5a\x59\xc3")
+    for site in (0x449f61, 0x44a062):
+        if out[offset(site):offset(site)+5] != call_address(site, 0x45cc70):
+            raise ValueError("Unexpected camera normalization call.")
+        replace(site, site+5, call_address(site, adapter))
+
+    # Skip both approximate distance calls. Once the viewport is set up,
+    # EAX indexes the current camera and the saved eye is at ESP+4.
+    replace(0x44c242, 0x44c274, jump(0x44c242, 0x44c274))
+    zoom = 0x44c2ce
+    args = b"\x8d\x54\x24\x04"                         # lea edx,[esp+4]
+    args += b"\x8b\x80" + struct.pack("<I", 0x4d3a94)  # current target
+    args += b"\x05\x9c\x00\x00\x00"                   # target position
+    args += b"\x68" + struct.pack("<I", 0x4d8a40)      # integer projection
+    args += b"\x68" + struct.pack("<I", 0x4d30b0)      # floating-point lens
+    args += b"\x52\x50"
+    invoke(zoom, 0x44c358, "engineReplayZoom@16", args, resume=0x44c358)
+    relocs.update(zoom + operand - base for operand in (6, 16, 21))
+
     # Location and the return from Showcase rebuild the menu texture slots.
     # Populate its transparent logo images before the intro draws its first
     # quad. The interactive menu normally populates them only after the slide.

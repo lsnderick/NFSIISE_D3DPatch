@@ -1,6 +1,8 @@
 LIBRARY NFS2D3D
 EXPORTS
     "_engineChooseResolution@0"="_engineChooseResolution@0"
+    "_engineNormalizeCameraAxis@4"="_engineNormalizeCameraAxis@4"
+    "_engineReplayZoom@16"="_engineReplayZoom@16"
     "_engineHasDiskSpace@4"="_engineHasDiskSpace@4"
     "_engineHudLine@8"="_engineHudLine@8"
     "_engineProbe@0"="_engineProbe@0"

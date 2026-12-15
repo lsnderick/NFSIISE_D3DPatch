@@ -64,6 +64,8 @@ def check(original, linked, renderer):
                    for entry in block.entries if entry.type == 3]
     calls = {
         "engineChooseResolution@0": (0xc33d1,),
+        "engineNormalizeCameraAxis@4": (0x4c3e3,),
+        "engineReplayZoom@16": (0x4c2e9,),
         "engineHasDiskSpace@4": (0x5c73,),
         "engineHudLine@8": (0x28da5,),
         "engineMenuFrame@12": (0xc33b1,),
