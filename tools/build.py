@@ -20,6 +20,7 @@ IMPORTS = {
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zig", default="zig")
+    parser.add_argument("--xp", action="store_true", help="Also link the optional XP build")
     args = parser.parse_args()
     BUILD.mkdir(exist_ok=True)
     # The retail menu has fourteen gamma settings. Store source-ramp indices
@@ -31,13 +32,17 @@ def main():
     (BUILD / "gamma_steps.h").write_text(
         "static const BYTE gammaSteps[14][256] = {\n" + ",\n".join(rows) + "\n};\n")
     objects = []
-    for src in sorted((ROOT / "src").glob("*.c")):
+    def compile_source(src):
         obj = BUILD / (src.stem + ".obj")
         subprocess.run([args.zig, "cc", "-target", "x86-windows-gnu", "-march=pentium",
                         "-mno-sse", "-mno-mmx", "-std=c11", "-O2", "-ffreestanding",
                         "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-fno-stack-protector", "-fno-builtin", "-Wall", "-Wextra",
                         "-Werror", "-c", str(src), "-o", str(obj)], check=True)
         objects.append(obj)
+    for src in sorted((ROOT / "src").glob("*.c")):
+        compile_source(src)
+    if args.xp:
+        IMPORTS["kernel32"].extend(["GetCurrentProcess@0", "GetVersion@0", "GlobalMemoryStatus@4"])
     icon = BUILD / "game.res"
     subprocess.run([args.zig, "rc", "--", "game.rc", str(icon)], cwd=ROOT/"assets", check=True)
     libs = []
@@ -48,10 +53,21 @@ def main():
         subprocess.run([args.zig, "dlltool", "-m", "i386", "-k", "-d", str(definition),
                         "-l", str(lib)], check=True)
         libs.append(lib)
-    subprocess.run([args.zig, "lld-link", "/dll", "/noentry", "/machine:x86", "/osversion:4.0",
+    def link(name, exports):
+        subprocess.run([args.zig, "lld-link", "/dll", "/noentry", "/machine:x86", "/osversion:4.0",
                     "/subsystem:windows,4.0", "/timestamp:0", "/nodefaultlib", "/safeseh:no",
-                    "/map:" + str(BUILD / "renderer.map"), "/opt:ref", "/opt:icf", "/out:" + str(BUILD / "renderer.pe"),
-                    "/def:" + str(ROOT / "src/renderer.def"), *objects, icon, *libs], check=True)
+                    "/map:" + str(BUILD / (name + ".map")), "/opt:ref", "/opt:icf", "/out:" + str(BUILD / (name + ".pe")),
+                    "/def:" + str(exports), *objects, icon, *libs], check=True)
+
+    exports = ROOT / "src/renderer.def"
+    link("renderer", exports)
+    if args.xp:
+        compile_source(ROOT / "src/xp/compat.c")
+        extra = ('    "_engineXPStartup@0"="_engineXPStartup@0"\n'
+                 '    "_engineXPMemory@4"="_engineXPMemory@4"\n')
+        xp_exports = BUILD / "renderer-xp.def"
+        xp_exports.write_text(exports.read_text() + "\n" + extra)
+        link("renderer-xp", xp_exports)
 
 
 if __name__ == "__main__":

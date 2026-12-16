@@ -56,10 +56,19 @@ static BOOL verify(Image *image, const char *path, DWORD size, const BYTE *expec
     return TRUE;
 }
 
-static BOOL matches_target(const char *path)
+typedef struct {
+    const BYTE *commands;
+    DWORD length, size;
+    const BYTE *hash;
+} Variant;
+
+static const Variant normal = {operations, sizeof(operations), TARGET_SIZE, targetHash};
+static const Variant xp = {xpOperations, sizeof(xpOperations), XP_TARGET_SIZE, xpTargetHash};
+
+static BOOL matches_target(const char *path, const Variant *variant)
 {
     Image image = {INVALID_HANDLE_VALUE, NULL, NULL};
-    BOOL ok = verify(&image, path, TARGET_SIZE, targetHash);
+    BOOL ok = verify(&image, path, variant->size, variant->hash);
     close_image(&image);
     return ok;
 }
@@ -84,10 +93,10 @@ static DWORD read32(const BYTE *p)
 
 /* Buffer the many short changes into sequential disk writes. The input is
    read-only and paged by Windows. No second game-sized heap buffer is needed. */
-static BOOL generate(HANDLE file, const BYTE *original)
+static BOOL generate(HANDLE file, const BYTE *original, const Variant *variant)
 {
     static BYTE buffer[16384];
-    const BYTE *p = operations, *end = operations + sizeof(operations);
+    const BYTE *p = variant->commands, *end = p + variant->length;
     DWORD used = 0, total = 0;
     while (p != end) {
         if (end-p < 5) return FALSE;
@@ -95,7 +104,7 @@ static BOOL generate(HANDLE file, const BYTE *original)
         DWORD length = read32(p);
         const BYTE *bytes = NULL;
         p += 4;
-        if (!length || length > TARGET_SIZE-total) return FALSE;
+        if (!length || length > variant->size-total) return FALSE;
         total += length;
         switch (kind) {
         case 'C': {
@@ -134,7 +143,7 @@ static BOOL generate(HANDLE file, const BYTE *original)
             }
         }
     }
-    return total == TARGET_SIZE && (!used || write_all(file,buffer,used));
+    return total == variant->size && (!used || write_all(file,buffer,used));
 }
 
 static BOOL regular_file(const char *path)
@@ -160,7 +169,7 @@ static BOOL ensure_ini(const char *folder)
     return ok || regular_file(path);
 }
 
-static const char *install(const char *folder)
+static const char *install(const char *folder, const Variant *variant)
 {
     char path[MAX_PATH], target[MAX_PATH], temp[MAX_PATH];
     Image image = {INVALID_HANDLE_VALUE, NULL, NULL};
@@ -171,18 +180,18 @@ static const char *install(const char *folder)
     if (!verify(&image, path, SOURCE_SIZE, sourceHash)) error = unsupported;
     join(target, folder, "NFS2SED3D.EXE");
     if (!error && GetFileAttributesA(target) != INVALID_FILE_ATTRIBUTES) {
-        if (!matches_target(target)) error = outputConflict;
+        if (!matches_target(target, variant)) error = outputConflict;
     } else if (!error) {
         if (!GetTempFileNameA(folder, "nfs", 0, temp)) error = writeError;
         else {
             HANDLE f = CreateFileA(temp, GENERIC_WRITE, 0, NULL, TRUNCATE_EXISTING, 0, NULL);
             BOOL ok = FALSE;
             if (f != INVALID_HANDLE_VALUE) {
-                ok = generate(f, image.data) && FlushFileBuffers(f);
+                ok = generate(f, image.data, variant) && FlushFileBuffers(f);
                 CloseHandle(f);
             }
-            if (!ok || !matches_target(temp)) error = writeError;
-            else if (!MoveFileA(temp, target) && !matches_target(target)) error = writeError;
+            if (!ok || !matches_target(temp, variant)) error = writeError;
+            else if (!MoveFileA(temp, target) && !matches_target(target, variant)) error = writeError;
             DeleteFileA(temp);
         }
     }
@@ -227,14 +236,19 @@ static INT_PTR CALLBACK dialog_proc(HWND dialog, UINT msg, WPARAM w, LPARAM l)
     switch (LOWORD(w)) {
     case 101: browse(dialog); return TRUE;
     case IDOK: {
+        const Variant *variant = SendDlgItemMessageA(dialog, 102, BM_GETCHECK, 0, 0)
+                               == BST_CHECKED ? &xp : &normal;
         const char *error = missing;
         if (GetDlgItemTextA(dialog, 100, input, MAX_PATH)) {
             DWORD n = GetFullPathNameA(input, MAX_PATH, folder, NULL);
-            if (n && n < MAX_PATH) error = install(folder);
+            if (n && n < MAX_PATH) error = install(folder, variant);
         }
         if (error) MessageBoxA(dialog, error, title, MB_OK|MB_ICONEXCLAMATION);
         else {
-            MessageBoxA(dialog, "NFS2SED3D.EXE and NFS2SED3D.INI are ready in the selected folder.", title, MB_OK|MB_ICONINFORMATION);
+            MessageBoxA(dialog, variant == &xp
+                        ? "NFS2SED3D.EXE is ready with the Windows XP Fix enabled."
+                        : "NFS2SED3D.EXE and NFS2SED3D.INI are ready in the selected folder.",
+                        title, MB_OK|MB_ICONINFORMATION);
             EndDialog(dialog, 0);
         }
         return TRUE;

@@ -16,6 +16,7 @@ To create the new executable, the patcher needs **`NFS2SEA.EXE`, the original 3D
 - Improved depth accuracy for road markings, signs and other closely spaced surfaces.
 - Steadier replay camera views as the camera tracks the car and changes its zoom.
 - Support for saving game settings and lap records on drives with more than 2 GiB of free space.
+- An optional [Windows XP Fix](#windows-xp-fix) that can reduce audio crackling, though occasional crackling may remain.
 
 ## Requirements and supported discs
 
@@ -72,8 +73,9 @@ You only need to copy the Glide executable. You can proceed directly to the patc
 1. Open the [latest release](https://github.com/lsnderick/NFSIISE_D3DPatch/releases/latest). Under **Assets**, download the ZIP whose name starts with `NFSIISE_D3D_Patcher`.
 2. Extract `NFSIISE_D3D_Patcher.exe` from the ZIP and run it.
 3. Click **Browse** and select the installed game folder on your hard drive. You can also type the folder path in the **Game folder containing NFS2SEA.EXE** box.
-4. Click **Generate**. The patcher verifies the original Glide file, creates the Direct3D executable and checks the result. It creates a settings file if one is needed.
-5. When the patcher confirms that both files are ready, click **OK**. The patcher closes.
+4. For audio crackling on Windows XP, select [Windows XP Fix](#windows-xp-fix) if available. Leave it unchecked on Windows 95 and 98.
+5. Click **Generate**. The patcher verifies the original Glide file, creates the Direct3D executable and checks the result. It creates a settings file if one is needed.
+6. When the patcher confirms that the game is ready, click **OK**. The patcher closes.
 
 Your original executables stay in place. The following files are now ready to use.
 
@@ -81,6 +83,14 @@ Your original executables stay in place. The following files are now ready to us
 | --- | --- |
 | `NFS2SED3D.EXE` | Starts the game with the built-in Direct3D renderer. |
 | `NFS2SED3D.INI` | Stores the resolution selected at startup. |
+
+### Windows XP Fix
+
+The **Windows XP Fix** can reduce audio crackling on Windows XP, but you may still hear it occasionally. The checkbox is off by default. It is available in [builds from the current source](#building-from-source). The v1.2 download predates this option.
+
+With the fix enabled, the game runs on one logical processor and sees a page file of at most 400 MiB. These changes apply only to the game. You do not need the Microsoft Application Compatibility Toolkit or any changes to your Windows settings.
+
+The patcher saves this choice in `NFS2SED3D.EXE`. To turn the fix on or off later, follow [Upgrading](#upgrading) and choose the setting before you click **Generate**. You can keep your existing `NFS2SED3D.INI`.
 
 ## Starting the game
 
@@ -119,7 +129,7 @@ During a race, press **F10** to cycle through the fourteen brightness levels. Pr
 
 1. Close the game. In the game folder, rename the existing `NFS2SED3D.EXE` to a backup name such as `NFS2SED3D-old.EXE`.
 2. Keep the original `NFS2SEA.EXE` and your existing `NFS2SED3D.INI` in the folder.
-3. Download and extract the latest patcher. Run it, click **Browse**, select the same game folder and click **Generate**.
+3. Run the patcher, click **Browse** and select the same game folder. If you use **Windows XP Fix**, check it again before you click **Generate**.
 4. Start the new `NFS2SED3D.EXE`. Your previous resolution will be selected.
 
 ## Troubleshooting
@@ -131,6 +141,7 @@ During a race, press **F10** to cycle through the fourteen brightness levels. Pr
 | A different `NFS2SED3D.EXE` already exists. | Follow [Upgrading](#upgrading) to keep a backup before generating the new version. |
 | The patcher cannot create a file or the game cannot save the resolution. | Check that you selected the installation on the hard drive and can write to that folder. If only the INI file is missing, click **Generate** again after correcting the folder permissions. |
 | The original game starts without the resolution dialog. | Open `NFS2SED3D.EXE` directly and check the **Target** field of your shortcut. |
+| Audio crackles on Windows XP. | Try the [Windows XP Fix](#windows-xp-fix). Occasional crackling may remain. |
 | The game starts at 640 × 480 after you select a higher resolution. | Select a lower resolution at the next launch. Check which 16-bit fullscreen modes your graphics driver supports. |
 | The game cannot open the display even at 640 × 480. | Check that DirectX 5 or later and the hardware driver for your graphics card are installed. The driver must support a 16-bit depth buffer. |
 
@@ -151,7 +162,7 @@ python -m pip install pefile==2024.8.26
 python tools/build_patcher.py /path/to/NFS2SEA.EXE --zig zig
 ```
 
-To reproduce the prepared release using the patch data in this repository, use `python tools/build_patcher.py --from-release` for the second command. This build verifies the renderer and patcher against the checksums in `release/manifest.json`.
+To reproduce a published release, check out its matching release tag first. Then use `python tools/build_patcher.py --from-release` for the second command. This build verifies the renderer and patcher against the checksums in `release/manifest.json`. For the current `main` branch, use the original Glide executable as shown above.
 
 Both methods produce `build/NFSIISE_D3D_Patcher.zip`. The ZIP contains only the standalone patcher. Each player uses their own verified copy of the game to generate the Direct3D executable locally.
 

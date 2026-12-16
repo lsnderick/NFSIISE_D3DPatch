@@ -1,4 +1,4 @@
-1 DIALOG 0, 0, 300, 77
+1 DIALOG 0, 0, 300, 97
 STYLE 0x80C808C0
 CAPTION "NFS II SE Direct3D Patcher"
 FONT 8, "MS Sans Serif"
@@ -6,6 +6,8 @@ BEGIN
     LTEXT "&Game folder containing NFS2SEA.EXE", -1, 8, 8, 284, 10
     EDITTEXT 100, 8, 22, 230, 14, 0x0080
     PUSHBUTTON "&Browse...", 101, 242, 21, 50, 16
-    DEFPUSHBUTTON "&Generate", 1, 187, 53, 50, 16
-    PUSHBUTTON "Close", 2, 242, 53, 50, 16
+    AUTOCHECKBOX "Windows &XP Fix", 102, 8, 44, 110, 11
+    LTEXT "Use one processor and limit the page file size reported to the game.", 103, 19, 57, 273, 10
+    DEFPUSHBUTTON "&Generate", 1, 187, 73, 50, 16
+    PUSHBUTTON "Close", 2, 242, 73, 50, 16
 END

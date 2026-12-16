@@ -112,6 +112,9 @@ def check(original, linked, renderer):
         "effectFogCurve@8": (0x2b480,),
         "effectFogOn@0": (0x2b29e,),
     }
+    if "_engineXPStartup@0" in exports:
+        calls["engineXPStartup@0"] = calls.pop("engineChooseResolution@0")
+        calls["engineXPMemory@4"] = (0x2e8cb, 0xa0331, 0xa0355, 0xa0379, 0xa03a6)
     assert len(names) == 34
     for address in (retail.OPTIONAL_HEADER.ImageBase, 0x600000):
         game.relocate_image(address)

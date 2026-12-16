@@ -135,7 +135,15 @@ def bind_engine(game, out, symbols, relocs):
     startup, chooser = 0x4ae958, 0x4c33d0
     if out[offset(entry):offset(entry)+5] != jump(entry, startup):
         raise ValueError("Unexpected game startup jump.")
-    code = b"\x60" + call(chooser+1, "engineChooseResolution@0") + b"\x61"
+    start_func = "engineChooseResolution@0"
+    if "_engineXPStartup@0" in symbols:
+        start_func = "engineXPStartup@0"
+        # Keep the original stdcall convention and resume after each 7-byte call.
+        for site in (0x42e8cb, 0x4a0331, 0x4a0355, 0x4a0379, 0x4a03a6):
+            if out[offset(site):offset(site)+7] != bytes.fromhex("2e ff 15 0c 45 4c 00"):
+                raise ValueError(f"Unexpected memory status call at {site:x}.")
+            invoke(site, site+7, "engineXPMemory@4")
+    code = b"\x60" + call(chooser+1, start_func) + b"\x61"
     code += jump(chooser+len(code), startup)
     if any(out[offset(chooser):offset(chooser)+len(code)]):
         raise ValueError("Unexpected data in startup padding.")
