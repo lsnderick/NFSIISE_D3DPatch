@@ -381,6 +381,51 @@ def bind_engine(game, out, symbols, relocs):
             raise ValueError(f"Unbound hardware reference at RVA {rva:x}.")
 
 
+def link_imports(game, native, out, image, shift):
+    """Keep all loader-written addresses together in the game's writable .idata."""
+    # Windows XP needs to locate the IAT before the first instruction runs.
+    # Keep the game's slots fixed and place the renderer's slots just before
+    # them. The combined descriptors live in .d3dimp, so the old descriptor
+    # space can now hold the beginning of the game's import lookup tables.
+    lookup = game.OPTIONAL_HEADER.DATA_DIRECTORY[1].VirtualAddress
+    native_iat = native.OPTIONAL_HEADER.DATA_DIRECTORY[12]
+    first = min(d.struct.FirstThunk for d in game.DIRECTORY_ENTRY_IMPORT)
+    end = max(d.struct.FirstThunk + 4*(len(d.imports)+1) for d in game.DIRECTORY_ENTRY_IMPORT)
+    start = first - native_iat.Size
+    section = game.get_section_by_rva(first)
+    if not section.IMAGE_SCN_MEM_WRITE or not section.contains_rva(start):
+        raise ValueError("Expected writable space for the renderer imports.")
+
+    descriptors = bytearray()
+    for dll in game.DIRECTORY_ENTRY_IMPORT:
+        desc = dll.struct
+        size = 4*(len(dll.imports)+1)
+        if lookup + size > start:
+            raise ValueError("Import tables exceed the available .idata space.")
+        pos = game.get_offset_from_rva(lookup)
+        out[pos:pos+size] = game.get_data(desc.OriginalFirstThunk, size)
+        descriptors.extend(struct.pack("<5I", lookup, 0, 0, desc.Name, desc.FirstThunk))
+        lookup += size
+
+    for dll in native.DIRECTORY_ENTRY_IMPORT:
+        desc = dll.struct
+        slot = start + desc.FirstThunk - native_iat.VirtualAddress
+        size = 4*(len(dll.imports)+1)
+        if slot < start or slot + size > first:
+            raise ValueError("Renderer import outside the declared IAT.")
+        pos = native.get_offset_from_rva(desc.OriginalFirstThunk)
+        for offset in range(pos, pos+size-4, 4):
+            hint = u32(image, offset)
+            if not hint & 0x80000000:
+                put32(image, offset, hint+shift)
+        dest = game.get_offset_from_rva(slot)
+        out[dest:dest+size] = image[pos:pos+size]
+        descriptors.extend(struct.pack("<5I", desc.OriginalFirstThunk+shift, 0, 0,
+                                       desc.Name+shift, slot))
+    descriptors.extend(bytes(20))
+    return descriptors, start, end-start
+
+
 def convert(data, module):
     if sha256(data).hexdigest() != SOURCE_SHA256:
         raise ValueError("Expected the US hardware-accelerated NFS2SEA.EXE.")
@@ -399,10 +444,17 @@ def convert(data, module):
     relocs = fixups(game)
     bind_engine(game, out, symbols, relocs)
     image = bytearray(module)
+    descriptors, iat_rva, iat_size = link_imports(game, native, out, image, shift)
+    native_iat = native.OPTIONAL_HEADER.DATA_DIRECTORY[12]
+    iat_base = native.OPTIONAL_HEADER.ImageBase + native_iat.VirtualAddress
     delta = header.ImageBase + shift - native.OPTIONAL_HEADER.ImageBase
     for rva in fixups(native):
         pos = native.get_offset_from_rva(rva)
-        put32(image, pos, u32(image, pos) + delta)
+        value = u32(image, pos)
+        if iat_base <= value < iat_base + native_iat.Size:
+            put32(image, pos, header.ImageBase + iat_rva + (value - iat_base))
+        else:
+            put32(image, pos, value + delta)
         relocs.add(shift + rva)
 
     # The intermediate exports are a link-time symbol map. Only Windows API
@@ -410,22 +462,8 @@ def convert(data, module):
     exports = native.OPTIONAL_HEADER.DATA_DIRECTORY[0]
     pos = native.get_offset_from_rva(exports.VirtualAddress)
     image[pos:pos+exports.Size] = bytes(exports.Size)
-    descriptors = bytearray()
-    for dll in game.DIRECTORY_ENTRY_IMPORT:
-        pos = dll.struct.get_file_offset()
-        descriptors.extend(data[pos:pos+20])
-    for dll in native.DIRECTORY_ENTRY_IMPORT:
-        desc = dll.struct
-        for first in {desc.OriginalFirstThunk, desc.FirstThunk}:
-            pos = native.get_offset_from_rva(first)
-            for _ in dll.imports:
-                hint = u32(image, pos)
-                if not hint & 0x80000000:
-                    put32(image, pos, hint+shift)
-                pos += 4
-        descriptors.extend(struct.pack("<5I", desc.OriginalFirstThunk+shift, 0, 0,
-                                       desc.Name+shift, desc.FirstThunk+shift))
-    descriptors.extend(bytes(20))
+    pos = native.get_offset_from_rva(native_iat.VirtualAddress)
+    image[pos:pos+native_iat.Size] = bytes(native_iat.Size)
 
     nsections = len(game.sections)-1
     section_start = game.sections[0].get_file_offset()
@@ -473,7 +511,7 @@ def convert(data, module):
     reloc_data = pack_fixups(relocs)
     section(b".reloc", reloc_rva, reloc_data, len(reloc_data), 0x42000040)
 
-    for index, rva, size in [(1, imports_rva, len(descriptors)),
+    for index, rva, size in [(1, imports_rva, len(descriptors)), (12, iat_rva, iat_size),
                              (2, resources.VirtualAddress + shift, resources.Size), (5, reloc_rva, len(reloc_data))]:
         struct.pack_into("<II", out, header.DATA_DIRECTORY[index].get_file_offset(), rva, size)
     for field, value in [("SizeOfImage", next_rva), ("SizeOfCode", code_size),

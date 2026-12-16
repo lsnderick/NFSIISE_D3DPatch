@@ -13,6 +13,33 @@ def imports_by_address(pe):
     }
 
 
+def check_import_layout(game, module, delta):
+    # The XP loader must be able to fill every slot before the startup dialog.
+    iat = game.OPTIONAL_HEADER.DATA_DIRECTORY[12]
+    slots = iat.VirtualAddress
+    for dll in sorted(game.DIRECTORY_ENTRY_IMPORT, key=lambda d: d.struct.FirstThunk):
+        assert slots == dll.struct.FirstThunk, "Disjoint import address tables"
+        size = 4 * (len(dll.imports) + 1)
+        section = game.get_section_by_rva(slots)
+        assert section.IMAGE_SCN_MEM_WRITE and section.contains_rva(slots + size - 1)
+        assert not section.IMAGE_SCN_MEM_EXECUTE
+        assert game.get_data(slots, size) == game.get_data(dll.struct.OriginalFirstThunk, size)
+        slots += size
+    assert slots == iat.VirtualAddress + iat.Size
+
+    # Check every relocated reference, including indirect calls via DLL stubs.
+    symbols = imports_by_address(module)
+    references = {}
+    for block in module.DIRECTORY_ENTRY_BASERELOC:
+        for entry in block.entries:
+            if entry.type == 3:
+                target = module.get_dword_at_rva(entry.rva) - module.OPTIONAL_HEADER.ImageBase
+                if target in symbols:
+                    references[entry.rva + delta] = symbols[target]
+    assert set(references.values()) == set(symbols.values())
+    return references
+
+
 def relative_target(image, rva):
     assert image[rva] == 0xe8, f"Expected direct call at RVA {rva:x}"
     return rva + 5 + struct.unpack_from("<i", image, rva+1)[0]
@@ -45,6 +72,7 @@ def check(original, linked, renderer):
 
     code = next(s for s in game.sections if s.Name.rstrip(b"\0") == b".d3dcode")
     delta = code.VirtualAddress - module.sections[0].VirtualAddress
+    import_refs = check_import_layout(game, module, delta)
     exports = {s.name.decode(): s.address + delta for s in module.DIRECTORY_ENTRY_EXPORT.symbols}
     # Match the actual dispatch order used by the retail engine. Empty is a
     # reserved callback, and the first entry describes the renderer to the game.
@@ -88,6 +116,9 @@ def check(original, linked, renderer):
     for address in (retail.OPTIONAL_HEADER.ImageBase, 0x600000):
         game.relocate_image(address)
         image = game.get_memory_mapped_image()
+        for pos, expected in import_refs.items():
+            slot = struct.unpack_from("<I", image, pos)[0] - address
+            assert imports[slot] == expected
         entry = game.OPTIONAL_HEADER.AddressOfEntryPoint
         assert image[entry:entry+5] == b"\xe9" + struct.pack("<i", 0xc33d0-(entry+5))
         assert image[0xc33d0] == 0x60 and image[0xc33d6:0xc33d8] == b"\x61\xe9"
