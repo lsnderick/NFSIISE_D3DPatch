@@ -1,8 +1,11 @@
 {
-  "tag": "v1.2",
+  "tag": "v1.3",
   "source_size": 975360,
   "target_size": 1025024,
-  "target_sha256": "257e232c5dc747c9b134ee9158933f99fd5ac71d36db3d64463705aae9013a80",
+  "target_sha256": "3e3f8af17a4e6a3c0ef6f21fbb04c9d4805e2532ece31515fa7c72d7d2b2a99a",
   "renderer_sha256": "75ac70c67cd4297e34567b41cbed4ef7385e83a70c785023e30c6a6edee05b40",
-  "patcher_sha256": "7f057e7c6f3689dd482fb82d9adff29297c6cc820278fe26fcf18ad50372a750"
+  "xp_target_size": 1025536,
+  "xp_target_sha256": "e4d245a26c7d776a7b6c9c17a89de983dc18ac5d4433c7808d371c0b9dd35712",
+  "xp_renderer_sha256": "02f30b8212b3848cca8604ae738f96bd301d2fa35b454d2bb8782ee3f81d75ea",
+  "patcher_sha256": "1b94346ae98805c000b0325e2086ce55f2c7161bcbbf9828682e46d6bf85f35a"
 }

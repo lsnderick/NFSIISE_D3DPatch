@@ -1,6 +1,6 @@
 # Need for Speed II SE Direct3D Patcher
 
-[Download the latest patcher](https://github.com/lsnderick/NFSIISE_D3DPatch/releases/latest) · [Installation](#installation) · [Display settings](#display-settings) · [Upgrading](#upgrading) · [Troubleshooting](#troubleshooting)
+[Download v1.3](https://github.com/lsnderick/NFSIISE_D3DPatch/releases/download/v1.3/NFSIISE_D3D_Patcher_v1.3.zip) · [Installation](#installation) · [Display settings](#display-settings) · [Upgrading](#upgrading) · [Troubleshooting](#troubleshooting)
 
 The Direct3D Patcher adds native Direct3D 5 support to the **USA edition of Need for Speed II Special Edition**. It creates a separate game executable, `NFS2SED3D.EXE`, that uses your Direct3D graphics card to render menus and races. You can select a fullscreen resolution each time you start the game.
 
@@ -73,7 +73,7 @@ You only need to copy the Glide executable. You can proceed directly to the patc
 1. Open the [latest release](https://github.com/lsnderick/NFSIISE_D3DPatch/releases/latest). Under **Assets**, download the ZIP whose name starts with `NFSIISE_D3D_Patcher`.
 2. Extract `NFSIISE_D3D_Patcher.exe` from the ZIP and run it.
 3. Click **Browse** and select the installed game folder on your hard drive. You can also type the folder path in the **Game folder containing NFS2SEA.EXE** box.
-4. For audio crackling on Windows XP, select [Windows XP Fix](#windows-xp-fix) if available. Leave it unchecked on Windows 95 and 98.
+4. If you hear crackling on Windows XP, select [Windows XP Fix](#windows-xp-fix). Leave it unchecked on Windows 95 and 98.
 5. Click **Generate**. The patcher verifies the original Glide file, creates the Direct3D executable and checks the result. It creates a settings file if one is needed.
 6. When the patcher confirms that the game is ready, click **OK**. The patcher closes.
 
@@ -86,7 +86,7 @@ Your original executables stay in place. The following files are now ready to us
 
 ### Windows XP Fix
 
-The **Windows XP Fix** can reduce audio crackling on Windows XP, but you may still hear it occasionally. The checkbox is off by default. It is available in [builds from the current source](#building-from-source). The v1.2 download predates this option.
+The **Windows XP Fix** can reduce audio crackling on Windows XP, but you may still hear it occasionally. The checkbox is off by default. Leave it unchecked if the audio already sounds clear.
 
 With the fix enabled, the game runs on one logical processor and sees a page file of at most 400 MiB. These changes apply only to the game. You do not need the Microsoft Application Compatibility Toolkit or any changes to your Windows settings.
 
@@ -129,7 +129,7 @@ During a race, press **F10** to cycle through the fourteen brightness levels. Pr
 
 1. Close the game. In the game folder, rename the existing `NFS2SED3D.EXE` to a backup name such as `NFS2SED3D-old.EXE`.
 2. Keep the original `NFS2SEA.EXE` and your existing `NFS2SED3D.INI` in the folder.
-3. Run the patcher, click **Browse** and select the same game folder. If you use **Windows XP Fix**, check it again before you click **Generate**.
+3. Download and extract the [latest patcher](https://github.com/lsnderick/NFSIISE_D3DPatch/releases/latest). Run it, click **Browse** and select the same game folder. If you use **Windows XP Fix**, check it again before you click **Generate**.
 4. Start the new `NFS2SED3D.EXE`. Your previous resolution will be selected.
 
 ## Troubleshooting
@@ -162,7 +162,7 @@ python -m pip install pefile==2024.8.26
 python tools/build_patcher.py /path/to/NFS2SEA.EXE --zig zig
 ```
 
-To reproduce a published release, check out its matching release tag first. Then use `python tools/build_patcher.py --from-release` for the second command. This build verifies the renderer and patcher against the checksums in `release/manifest.json`. For the current `main` branch, use the original Glide executable as shown above.
+To reproduce a published release, check out its matching release tag first. Then use `python tools/build_patcher.py --from-release` for the second command. This build verifies the renderer and patcher against the checksums in `release/manifest.json`.
 
 Both methods produce `build/NFSIISE_D3D_Patcher.zip`. The ZIP contains only the standalone patcher. Each player uses their own verified copy of the game to generate the Direct3D executable locally.
 

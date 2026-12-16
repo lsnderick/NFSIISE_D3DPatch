@@ -44,9 +44,7 @@ jobs:
           else
             gh release create "$tag" "build/$asset" --target "$GITHUB_SHA" --latest \
               --title "Need for Speed II SE Direct3D Patcher $tag" \
-              --notes "Standalone Direct3D 5 patcher for the USA edition of Need for Speed II Special Edition. Extract $asset, run NFSIISE_D3D_Patcher.exe, select the folder containing your original NFS2SEA.EXE and click **Generate**. Start NFS2SED3D.EXE to choose a resolution and play.
-
-          [Installation and upgrade instructions](https://github.com/$GITHUB_REPOSITORY#installation)"
+              --notes-file release/notes.md
           fi
           gh release download "$tag" --pattern "$asset" --dir "$RUNNER_TEMP/download"
           expected=$(jq -er .patcher_sha256 release/manifest.json)
