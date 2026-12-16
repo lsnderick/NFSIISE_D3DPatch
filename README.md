@@ -88,9 +88,11 @@ Your original executables stay in place. The following files are now ready to us
 
 The **Windows XP Fix** can reduce audio crackling on Windows XP, but you may still hear it occasionally. The checkbox is off by default. Leave it unchecked if the audio already sounds clear.
 
-With the fix enabled, the game runs on one logical processor and sees a page file of at most 400 MiB. These changes apply only to the game. You do not need the Microsoft Application Compatibility Toolkit or any changes to your Windows settings.
+With the fix enabled, the game runs on one logical processor and sees a page file of at most 400 MiB. These changes apply only to the game. The patcher leaves your Windows settings unchanged and requires no external compatibility tools.
 
 The patcher saves this choice in `NFS2SED3D.EXE`. To turn the fix on or off later, follow [Upgrading](#upgrading) and choose the setting before you click **Generate**. You can keep your existing `NFS2SED3D.INI`.
+
+**If the audio still crackles**, close the game, note the current hardware acceleration setting for your sound card in Windows XP, then turn it off and restart the game. On one Windows XP test PC, this eliminated the crackling completely, though the sound may have been slightly delayed. This setting can affect other applications, so restore the original setting if needed.
 
 ## Starting the game
 
@@ -141,7 +143,7 @@ During a race, press **F10** to cycle through the fourteen brightness levels. Pr
 | A different `NFS2SED3D.EXE` already exists. | Follow [Upgrading](#upgrading) to keep a backup before generating the new version. |
 | The patcher cannot create a file or the game cannot save the resolution. | Check that you selected the installation on the hard drive and can write to that folder. If only the INI file is missing, click **Generate** again after correcting the folder permissions. |
 | The original game starts without the resolution dialog. | Open `NFS2SED3D.EXE` directly and check the **Target** field of your shortcut. |
-| Audio crackles on Windows XP. | Try the [Windows XP Fix](#windows-xp-fix). Occasional crackling may remain. |
+| Audio crackles on Windows XP. | Try the [Windows XP Fix](#windows-xp-fix) first. If crackling persists, try disabling hardware acceleration for your sound card as described above. |
 | The game starts at 640 × 480 after you select a higher resolution. | Select a lower resolution at the next launch. Check which 16-bit fullscreen modes your graphics driver supports. |
 | The game cannot open the display even at 640 × 480. | Check that DirectX 5 or later and the hardware driver for your graphics card are installed. The driver must support a 16-bit depth buffer. |
 
