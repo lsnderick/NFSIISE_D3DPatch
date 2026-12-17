@@ -92,7 +92,7 @@ With the fix enabled, the game runs on one logical processor and sees a page fil
 
 The patcher saves this choice in `NFS2SED3D.EXE`. To turn the fix on or off later, follow [Upgrading](#upgrading) and choose the setting before you click **Generate**. You can keep your existing `NFS2SED3D.INI`.
 
-**If the audio still crackles**, close the game, note the current hardware acceleration setting for your sound card in Windows XP, then turn it off and restart the game. On one Windows XP test PC, this eliminated the crackling completely, though the sound may have been slightly delayed. This setting can affect other applications, so restore the original setting if needed.
+**If the audio still crackles**, close the game, note the current hardware acceleration setting for your sound card in Windows XP, then turn it off and restart the game. On some Windows XP PC's, this eliminates the crackling completely, though the sound may be slightly delayed. This setting can affect other applications, so restore the original setting if needed.
 
 ## Starting the game
 
