@@ -12,9 +12,6 @@ To create the new executable, the patcher needs **`NFS2SEA.EXE`, the original 3D
 
 - Hardware-accelerated texture mapping, depth buffering and fog using Direct3D 5.
 - Seven 4:3 fullscreen resolutions from 640 × 480 to 2048 × 1536.
-- Fourteen brightness levels on systems with driver support for gamma adjustment.
-- Improved depth accuracy for road markings, signs and other closely spaced surfaces.
-- Steadier replay camera views as the camera tracks the car and changes its zoom.
 - Support for saving game settings and lap records on drives with more than 2 GiB of free space.
 - An optional [Windows XP Fix](#windows-xp-fix) that can reduce audio crackling, though occasional crackling may remain.
 
