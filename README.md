@@ -1,10 +1,10 @@
 # Need for Speed II SE Direct3D Patcher
 
-[Download v1.3](https://github.com/lsnderick/NFSIISE_D3DPatch/releases/download/v1.3/NFSIISE_D3D_Patcher_v1.3.zip) · [Installation](#installation) · [Display settings](#display-settings) · [Upgrading](#upgrading) · [Troubleshooting](#troubleshooting)
+[Download v1.4](https://github.com/lsnderick/NFSIISE_D3DPatch/releases/download/v1.4/NFSIISE_D3D_Patcher_v1.4.zip) · [Installation](#installation) · [Display settings](#display-settings) · [Upgrading](#upgrading) · [Troubleshooting](#troubleshooting)
 
 The Direct3D Patcher adds native Direct3D 5 support to the **USA edition of Need for Speed II Special Edition**. It creates a separate game executable, `NFS2SED3D.EXE`, that uses your Direct3D graphics card to render menus and races. You can select a fullscreen resolution each time you start the game.
 
-To create the new executable, the patcher needs **`NFS2SEA.EXE`, the original 3Dfx Glide version of the game**. You can run the Direct3D version without a 3Dfx card, Glide drivers or a Glide wrapper.
+To create the new executable, the patcher needs **`NFS2SEA.EXE`, the original 3Dfx Glide version of the game**. The generated game uses Direct3D 5 for all 3D rendering. It requires no 3Dfx card, Glide drivers or Glide wrapper and leaves your 3Dfx driver settings alone.
 
 > **If your game folder contains only `NFS2SEN.EXE`**, Setup installed the software-rendered version. You can [copy the Glide executable from your game CD](#copy-the-glide-executable-from-the-cd) without reinstalling the game.
 
@@ -89,7 +89,7 @@ With the fix enabled, the game runs on one logical processor and sees a page fil
 
 The patcher saves this choice in `NFS2SED3D.EXE`. To turn the fix on or off later, follow [Upgrading](#upgrading) and choose the setting before you click **Generate**. You can keep your existing `NFS2SED3D.INI`.
 
-**If the audio still crackles**, close the game, note the current hardware acceleration setting for your sound card in Windows XP, then turn it off and restart the game. On some Windows XP PC's, this eliminates the crackling completely, though the sound may be slightly delayed. This setting can affect other applications, so restore the original setting if needed.
+**If the audio still crackles**, close the game, note the current hardware acceleration setting for your sound card in Windows XP, then turn it off and restart the game. On some Windows XP PCs, this can eliminate the crackling, though the sound may be slightly delayed. This setting can affect other applications, so restore the original setting if needed.
 
 ## Starting the game
 

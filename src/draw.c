@@ -20,6 +20,22 @@ static BOOL gammaResolved, gammaSaved, gammaChanged;
 static int appliedStep = -1;
 #include "../build/gamma_steps.h"
 
+/* Keep the scratch buffer off the normal flush path. On the first
+   indexed draw rejected by an early driver, replay in triangle order. */
+static __attribute__((noinline)) void replay_indexed(DWORD flags)
+{
+    enum { CHUNK=48 };
+    D3DTLVERTEX expanded[CHUNK];
+    for (unsigned i=0; i<indexCount; i+=CHUNK) {
+        unsigned n=indexCount-i;
+        if (n>CHUNK) n=CHUNK;
+        for (unsigned j=0;j<n;++j) expanded[j]=batch[indices[i+j]];
+        if (FAILED(IDirect3DDevice2_DrawPrimitive(r.device,topology,D3DVT_TLVERTEX,
+                                                  expanded,n,flags))) return;
+    }
+    r.noIndexed=TRUE;
+}
+
 void flush(void)
 {
     if (!count) return;
@@ -34,17 +50,7 @@ void flush(void)
         h=IDirect3DDevice2_DrawIndexedPrimitive(r.device,topology,D3DVT_TLVERTEX,
                                                 batch,count,indices,indexCount,flags);
         if (FAILED(h) && h!=DDERR_SURFACELOST) {
-            /* Some early drivers reject indexed TL batches. Replay the same
-               triangles and use the ordinary batch for this device thereafter. */
-            D3DTLVERTEX expanded[24];
-            for (unsigned i=0; i<indexCount; i+=24) {
-                unsigned n=indexCount-i;
-                if (n>24) n=24;
-                for (unsigned j=0;j<n;++j) expanded[j]=batch[indices[i+j]];
-                h=IDirect3DDevice2_DrawPrimitive(r.device,topology,D3DVT_TLVERTEX,expanded,n,flags);
-                if (FAILED(h)) break;
-            }
-            if (SUCCEEDED(h)) r.noIndexed=TRUE;
+            replay_indexed(flags);
         }
     } else if (SUCCEEDED(h))
         IDirect3DDevice2_DrawPrimitive(r.device,topology,D3DVT_TLVERTEX,batch,count,flags);
@@ -141,9 +147,9 @@ static float vertex_depth(float z, float q)
     return z<0?0:z>1?1:z;
 }
 
-static void vertex_colors(D3DTLVERTEX *out, DWORD color, float q)
+static void fogged_colors(D3DTLVERTEX *out, DWORD color, float q)
 {
-    unsigned f=r.fogMode==1 ? color>>24 : r.fogMode ? fog_amount(q_bits(q)) : 0;
+    unsigned f=r.fogMode==1 ? color>>24 : fog_amount(q_bits(q));
     out->specular=(255u-f)<<24;
     if (f && !vertexFog) {
         unsigned red=(((color>>16)&255)*(255-f)+((fogColor>>16)&255)*f+127)/255;
@@ -154,18 +160,27 @@ static void vertex_colors(D3DTLVERTEX *out, DWORD color, float q)
     out->color=color;
 }
 
+static inline void vertex_colors(D3DTLVERTEX *out, DWORD color, float q)
+{
+    if (r.fogMode) fogged_colors(out,color,q);
+    else {
+        out->color=color;
+        out->specular=0xff000000u;
+    }
+}
+
 static void prepare_vertex(D3DTLVERTEX *out, const Corner *c)
 {
     const EngineVertex *v=c->v;
     out->sx=(c->x.f-SNAP)*r.scaleX-0.5f;
     out->sy=(c->y.f-SNAP)*r.scaleY-0.5f;
     out->sz=vertex_depth(v->z,v->q);
-    out->rhw=v->q>0?v->q:1.0f;
-    out->tu=out->tv=0;
-    if (r.textured && v->q>0) {
+    BOOL positive=v->q>0;
+    out->rhw=positive?v->q:1.0f;
+    if (r.textured && positive) {
         out->tu=v->u*r.nativeU;
         out->tv=v->v*r.nativeV;
-    }
+    } else out->tu=out->tv=0;
     vertex_colors(out,v->color,v->q);
 }
 
@@ -212,9 +227,10 @@ static ClipVertex clip_vertex(const Corner *c)
     return p;
 }
 
-static unsigned clip_flags(const ClipVertex *v)
+static BOOL outside_edge(const ClipVertex *v, unsigned edge)
 {
-    return outcode((ScreenCoord){.f=v->x},(ScreenCoord){.f=v->y});
+    ScreenCoord pos={.f=edge<2?v->x:v->y};
+    return edge&1 ? pos.bits>clipBounds[edge] : pos.bits<clipBounds[edge];
 }
 
 static ClipVertex intersect(const ClipVertex *a, const ClipVertex *b, unsigned edge)
@@ -236,49 +252,89 @@ static void emit_clipped(const ClipVertex *v)
     out->sx=(v->x-SNAP)*r.scaleX-0.5f;
     out->sy=(v->y-SNAP)*r.scaleY-0.5f;
     out->sz=vertex_depth(v->z,v->q);
-    out->rhw=v->q>0?v->q:1.0f;
-    out->tu=out->tv=0;
-    if (r.textured && v->q>0) {
+    BOOL positive=v->q>0;
+    out->rhw=positive?v->q:1.0f;
+    if (r.textured && positive) {
         float w=1.0f/v->q;
         out->tu=v->uq*w*r.uvScaleX;
         out->tv=v->vq*w*r.uvScaleY;
-    }
+    } else out->tu=out->tv=0;
     DWORD color=(byte_value(v->alpha)<<24)|(byte_value(v->red)<<16)|
                 (byte_value(v->green)<<8)|byte_value(v->blue);
     vertex_colors(out,color,v->q);
 }
 
+/* Preserve earlier ordinary triangles when an indexed primitive joins the
+   batch. A driver may switch to ordinary draws during the capacity flush. */
+static BOOL reserve_indexed(unsigned vertices, unsigned addedIndices)
+{
+    prepare_draw_state();
+    if (topology!=D3DPT_TRIANGLELIST || count+vertices>BATCH_SIZE ||
+        indexCount+addedIndices>3*BATCH_SIZE) flush();
+    if (r.noIndexed) return FALSE;
+    topology=D3DPT_TRIANGLELIST;
+    if (!indexCount)
+        for (unsigned i=0;i<count;++i) indices[indexCount++]=(WORD)i;
+    return TRUE;
+}
+
+static void fan_indices(WORD first, unsigned n, BOOL reverse)
+{
+    for (unsigned i=1; i+1<n; ++i) {
+        indices[indexCount++]=first;
+        indices[indexCount++]=first+i+reverse;
+        indices[indexCount++]=first+i+1-reverse;
+    }
+}
+
 static void clipped_triangle(const Corner *a, const Corner *b, const Corner *c, unsigned edges)
 {
-    ClipVertex poly[2][8];
-    poly[0][0]=clip_vertex(a); poly[0][1]=clip_vertex(b); poly[0][2]=clip_vertex(c);
+    /* Intersecting a convex polygon with one half-plane adds at most
+       two crossings and one corner. Move pointers, not ten-float vertices. */
+    ClipVertex pool[3+2*4];
+    const ClipVertex *poly[2][8];
+    pool[0]=clip_vertex(a); pool[1]=clip_vertex(b); pool[2]=clip_vertex(c);
+    for (unsigned i=0;i<3;++i) poly[0][i]=pool+i;
+    unsigned used=3;
     unsigned n=3, src=0;
     for (unsigned edge=0;edge<4 && n;edge++) {
         unsigned bit=1u<<edge;
         if (!(edges&bit)) continue;
         unsigned dst=1-src,next=0;
-        ClipVertex *last=&poly[src][n-1];
-        unsigned lastOut=clip_flags(last)&bit;
+        const ClipVertex *last=poly[src][n-1];
+        BOOL lastOut=outside_edge(last,edge);
         for (unsigned i=0;i<n;++i) {
-            ClipVertex *v=&poly[src][i];
-            unsigned out=clip_flags(v)&bit;
-            if (lastOut!=out) poly[dst][next++]=intersect(last,v,edge);
-            if (!out) poly[dst][next++]=*v;
+            const ClipVertex *v=poly[src][i];
+            BOOL out=outside_edge(v,edge);
+            if (lastOut!=out) {
+                if (used==sizeof(pool)/sizeof(*pool) || next==8) return;
+                pool[used]=intersect(last,v,edge);
+                poly[dst][next++]=pool+used++;
+            }
+            if (!out) {
+                if (next==8) return;
+                poly[dst][next++]=v;
+            }
             last=v; lastOut=out;
         }
         n=next; src=dst;
     }
     if (n<3) return;
+    if (n>3 && !r.noIndexed && reserve_indexed(n,3*(n-2))) {
+        fan_indices((WORD)count,n,FALSE);
+        for (unsigned i=0;i<n;++i) emit_clipped(poly[src][i]);
+        return;
+    }
     reserve(D3DPT_TRIANGLELIST,3*(n-2));
     unsigned first=count;
-    emit_clipped(&poly[src][0]);
-    emit_clipped(&poly[src][1]);
-    emit_clipped(&poly[src][2]);
+    emit_clipped(poly[src][0]);
+    emit_clipped(poly[src][1]);
+    emit_clipped(poly[src][2]);
     for (unsigned i=3;i<n;i++) {
         batch[count]=batch[first];
         batch[count+1]=batch[count-1];
         count+=2;
-        emit_clipped(&poly[src][i]);
+        emit_clipped(poly[src][i]);
     }
 }
 
@@ -304,20 +360,6 @@ void API engineTriangle(const EngineVertex *a, const EngineVertex *b, const Engi
     } else if (!(p.outside&q.outside&s.outside)) clipped_triangle(&p,&q,&s,outside);
 }
 
-/* Preserve earlier ordinary triangles when an indexed primitive joins the
-   batch. A driver may switch to ordinary draws during the capacity flush. */
-static BOOL reserve_indexed(unsigned vertices, unsigned addedIndices)
-{
-    prepare_draw_state();
-    if (topology!=D3DPT_TRIANGLELIST || count+vertices>BATCH_SIZE ||
-        indexCount+addedIndices>3*BATCH_SIZE) flush();
-    if (r.noIndexed) return FALSE;
-    topology=D3DPT_TRIANGLELIST;
-    if (!indexCount)
-        for (unsigned i=0;i<count;++i) indices[indexCount++]=(WORD)i;
-    return TRUE;
-}
-
 void API engineQuad(const EngineVertex *a, const EngineVertex *b,
                     const EngineVertex *c, const EngineVertex *d)
 {
@@ -329,12 +371,7 @@ void API engineQuad(const EngineVertex *a, const EngineVertex *b,
         prepare_vertex(&batch[count++],&q);
         prepare_vertex(&batch[count++],&s);
         prepare_vertex(&batch[count++],&t);
-        indices[indexCount++]=first;
-        indices[indexCount++]=first+1;
-        indices[indexCount++]=first+2;
-        indices[indexCount++]=first;
-        indices[indexCount++]=first+2;
-        indices[indexCount++]=first+3;
+        fan_indices(first,4,FALSE);
         return;
     }
     triangle(&p,&q,&s); triangle(&p,&s,&t);
@@ -365,7 +402,12 @@ BOOL API engineMenuFrame(const MenuWindow *frame, Texture *tile, EngineVertex *q
     const WORD *pixels=(const WORD *)(frame->image+frame->rowOffset[0]+frame->columnOffset[0]);
     const float span=MENU_TILE*(255.0f/256)/MENU_PAGE;
     BOOL complete=TRUE;
-    for (unsigned i=0;i<4;++i) quad[i].color=0xffffffff;
+    _Static_assert(4*MENU_ACROSS*MENU_ROWS<=BATCH_SIZE,"menu page must fit one batch");
+    BOOL visible=!r.clip.left && !r.clip.top && r.clip.right>=640 && r.clip.bottom>=480;
+    for (unsigned i=0;i<4;++i) {
+        quad[i].color=0xffffffff;
+        if (!(quad[i].q>0)) visible=FALSE;
+    }
     for (unsigned x=0;x<20;x+=MENU_ACROSS) {
         unsigned columns=20-x;
         if (columns>MENU_ACROSS) columns=MENU_ACROSS;
@@ -374,19 +416,43 @@ BOOL API engineMenuFrame(const MenuWindow *frame, Texture *tile, EngineVertex *q
                 complete=FALSE;
                 goto restore;
             }
+            /* All tile corners are integral and the page uses normalized
+               UVs. Reuse the four depth, reciprocal W and fog values. */
+            unsigned cells=columns*MENU_ROWS;
+            BOOL page=visible && !r.noIndexed && r.nativeU==1 && r.nativeV==1 &&
+                      reserve_indexed(4*cells,6*cells);
+            D3DTLVERTEX corners[4];
+            if (page) for (unsigned k=0;k<4;++k) {
+                corners[k].sz=vertex_depth(quad[k].z,quad[k].q);
+                corners[k].rhw=quad[k].q;
+                vertex_colors(corners+k,quad[k].color,quad[k].q);
+            }
             for (unsigned i=0;i<columns;++i) {
                 float u=(i*MENU_CELL+MENU_INSET)*(1.0f/MENU_PAGE);
                 quad[0].u=quad[3].u=u;
                 quad[1].u=quad[2].u=u+span;
                 quad[0].x=quad[3].x=(float)((x+i)*MENU_TILE);
                 quad[1].x=quad[2].x=quad[0].x+MENU_TILE;
+                if (page) {
+                    corners[0].sx=corners[3].sx=quad[0].x*r.scaleX-0.5f;
+                    corners[1].sx=corners[2].sx=quad[1].x*r.scaleX-0.5f;
+                    corners[0].tu=corners[3].tu=u;
+                    corners[1].tu=corners[2].tu=u+span;
+                }
                 for (unsigned j=0;j<MENU_ROWS;++j) {
                     float v=(j*MENU_CELL+1)*(1.0f/MENU_PAGE);
                     quad[0].v=quad[1].v=v;
                     quad[2].v=quad[3].v=v+span;
                     quad[0].y=quad[1].y=(float)((y+j)*MENU_TILE);
                     quad[2].y=quad[3].y=quad[0].y+MENU_TILE;
-                    engineQuad(quad,quad+1,quad+2,quad+3);
+                    if (page) {
+                        corners[0].sy=corners[1].sy=quad[0].y*r.scaleY-0.5f;
+                        corners[2].sy=corners[3].sy=quad[2].y*r.scaleY-0.5f;
+                        corners[0].tv=corners[1].tv=v;
+                        corners[2].tv=corners[3].tv=v+span;
+                        fan_indices((WORD)count,4,FALSE);
+                        for (unsigned k=0;k<4;++k) batch[count++]=corners[k];
+                    } else engineQuad(quad,quad+1,quad+2,quad+3);
                 }
             }
         }
@@ -487,6 +553,13 @@ void API engineTriangleFan(int n, const EngineVertex *base, const DWORD *idx)
     }
 }
 
+/* Keep both snapped components materialized between successive line
+   intersections. Retaining an x87 intermediate changes corner clipping. */
+static unsigned clip_flags(const ClipVertex *v)
+{
+    return outcode((ScreenCoord){.f=v->x},(ScreenCoord){.f=v->y});
+}
+
 static void line(Corner *a, Corner *b)
 {
     if (a->outside&b->outside) return;
@@ -525,11 +598,7 @@ static void hud_polygon(Corner *polygon, unsigned n, BOOL counterclockwise)
         if (!outside && reserve_indexed(n, 3*(n-2))) {
             WORD first=(WORD)count;
             for (unsigned i=0; i<n; ++i) prepare_vertex(&batch[count++],&polygon[i]);
-            for (unsigned i=1; i+1<n; ++i) {
-                indices[indexCount++]=first;
-                indices[indexCount++]=first+i+reverse;
-                indices[indexCount++]=first+i+1-reverse;
-            }
+            fan_indices(first,n,reverse);
             return;
         }
     }

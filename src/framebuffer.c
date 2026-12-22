@@ -43,18 +43,21 @@ BOOL framebuffer_start(void)
 }
 
 static void region(BOOL write, WORD *pixels, int stride, DWORD x, DWORD y, DWORD w, DWORD h,
-                   const WORD *before)
+                   WORD *snapshot)
 {
     BYTE *origin=lock.d.lpSurface;
-    BOOL native = r.width==r.logicalWidth && r.height==r.logicalHeight && r.screen.dwGBitMask==0x7e0;
+    BOOL nativeSize=r.width==r.logicalWidth && r.height==r.logicalHeight;
+    BOOL rgb565=r.screen.dwGBitMask==0x7e0;
+    BOOL doubleSize=r.width==2*r.logicalWidth && r.height==2*r.logicalHeight;
     for (DWORD row=0;row<h;++row) {
         WORD *line=(WORD *)((BYTE *)pixels+row*stride);
-        const WORD *original=before?before+row*w:NULL;
+        WORD *saved=snapshot?snapshot+row*w:NULL;
+        const WORD *original=write?saved:NULL;
         if (original && !memcmp(original,line,w*2)) continue;
-        if (r.width==r.logicalWidth && r.height==r.logicalHeight) {
+        if (nativeSize) {
             WORD *dst=(WORD *)(origin+(y+row)*lock.d.lPitch);
             dst+=x;
-            if (native) {
+            if (rgb565) {
                 if (write) memcpy(dst,line,w*2);
                 else memcpy(line,dst,w*2);
             } else if (write) {
@@ -63,6 +66,7 @@ static void region(BOOL write, WORD *pixels, int stride, DWORD x, DWORD y, DWORD
             } else {
                 for (DWORD col=0;col<w;++col) line[col]=to565(dst[col]);
             }
+            if (!write && saved) memcpy(saved,line,w*2);
             continue;
         }
         int top=lock.yEdges?lock.yEdges[y+row]:boundary(y+row,r.height,r.logicalHeight);
@@ -72,10 +76,37 @@ static void region(BOOL write, WORD *pixels, int stride, DWORD x, DWORD y, DWORD
         if (write && top==bottom) continue;
         if (top==(int)r.height) --top;
         WORD *dst=(WORD *)(origin+top*lock.d.lPitch);
+        if (!write) {
+            /* With no horizontal shrink, every cached left edge is valid.
+               Keep the snapshot in the same pass over the logical row. */
+            if (lock.xEdges && rgb565 && r.width>=r.logicalWidth) {
+                const WORD *edges=lock.xEdges+x;
+                if (saved) for (DWORD col=0;col<w;++col) saved[col]=line[col]=dst[edges[col]];
+                else for (DWORD col=0;col<w;++col) line[col]=dst[edges[col]];
+            } else {
+                for (DWORD col=0;col<w;++col) {
+                    int left=lock.xEdges?lock.xEdges[x+col]:boundary(x+col,r.width,r.logicalWidth);
+                    line[col]=to565(dst[left==(int)r.width?left-1:left]);
+                }
+                if (saved) memcpy(saved,line,w*2);
+            }
+            continue;
+        }
+        /* 640x480 to 1280x960 maps each changed pixel to two pairs.
+           Preserve untouched physical samples even within a modified row. */
+        if (doubleSize && rgb565) {
+            WORD *next=(WORD *)((BYTE *)dst+lock.d.lPitch);
+            for (DWORD col=0;col<w;++col) {
+                if (original && original[col]==line[col]) continue;
+                DWORD pair=line[col]*0x10001u;
+                __builtin_memcpy(dst+2*(x+col),&pair,sizeof(pair));
+                __builtin_memcpy(next+2*(x+col),&pair,sizeof(pair));
+            }
+            continue;
+        }
         for (DWORD col=0;col<w;++col) {
-            int left=lock.xEdges?lock.xEdges[x+col]:boundary(x+col,r.width,r.logicalWidth);
-            if (!write) { line[col]=to565(dst[left==(int)r.width?left-1:left]); continue; }
             if (original && original[col]==line[col]) continue;
+            int left=lock.xEdges?lock.xEdges[x+col]:boundary(x+col,r.width,r.logicalWidth);
             int right=lock.xEdges?lock.xEdges[x+col+1]:boundary(x+col+1,r.width,r.logicalWidth);
             WORD color=from565(line[col]);
             for (int py=top;py<bottom;++py) {
@@ -154,8 +185,7 @@ static GameLock *lock_buffer(DWORD which)
     size_t bytes=r.logicalWidth*r.logicalHeight*sizeof(WORD);
     if (!lock.before) lock.before=alloc_pixels(bytes);
     if (!lock.before) { unlock_surface(); return NULL; }
-    region(FALSE,lock.shadow,r.logicalWidth*2,0,0,r.logicalWidth,r.logicalHeight,NULL);
-    memcpy(lock.before,lock.shadow,bytes);
+    region(FALSE,lock.shadow,r.logicalWidth*2,0,0,r.logicalWidth,r.logicalHeight,lock.before);
     return describe(lock.shadow,r.logicalWidth*2,which);
 }
 

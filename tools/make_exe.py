@@ -309,9 +309,27 @@ def bind_engine(game, out, symbols, relocs):
     # The description is used by the game's common renderer selector.
     put32(out,offset(0x49d16a),0x44334435)  # 'D3D5'
     out[offset(0x4cef90):offset(0x4cef90)+12]=b"Direct3D 5\0\0"
-    # These separate tables of symbol names belonged to the retired loaders.
-    for start,end in ((0x4c96e8,0x4c9793),(0x4ce660,0x4cea48)):
-        out[offset(start):offset(end)]=bytes(end-start)
+    # Keep the width and height stores between the obsolete driver
+    # environment arguments. The game sets brightness through DirectX.
+    for at in (0x42e760,0x42e76b,0x42e776):
+        replace(at,at+5,b"",0x90)
+    setup=b"\x89\xeb\x31\xd2\x31\xc9\x31\xc0"  # EBX=EBP, clear EDX, ECX, EAX
+    replace(0x4618ee,0x461928,setup+jump(0x4618ee+len(setup),0x461928))
+
+    # Remove the retired DLL error handler and its language table. Leave
+    # both adjacent DirectX diagnostics and the shared startup code intact.
+    replace(0x42ea09,0x42ea39)
+    replace(0x42e240,0x42e258,fill=0)
+    replace(0x4c963c,0x4c9648,b"d3dShape",0)
+    for start,end in ((0x4c8128,0x4c8488),(0x4c90c8,0x4c90d4),(0x4c9140,0x4c9154),
+                      (0x4c96e8,0x4c97b0),(0x4cb930,0x4cb960),(0x4ce660,0x4cea50)):
+        replace(start,end,fill=0)
+
+    # The sole renderer selection at 0x4271c1 requests slot 1. Retire the
+    # unused PowerVR slot, its private implementation and DLL symbol names.
+    replace(0x4d8d0c,0x4d8d98,fill=0)
+    replace(0x49d250,0x49f91c)
+    replace(0x4cef9c,0x4cf284,fill=0)
 
     for i,(old,name) in enumerate(OPERATIONS):
         if name:

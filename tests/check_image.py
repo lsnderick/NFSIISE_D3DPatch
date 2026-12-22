@@ -49,6 +49,19 @@ def check(original, linked, renderer):
     retail = pefile.PE(str(original))
     game = pefile.PE(str(linked))
     module = pefile.PE(str(renderer))
+    image = Path(linked).read_bytes().lower()
+    for marker in ("glide", "3dfx", "sst_", "voodoo", "sgl.dll", "sgltri_", "sgl_", "powervr"):
+        for encoding in ("ascii", "utf-16le"):
+            assert marker.encode(encoding) not in image, marker
+    targets={game.get_dword_at_rva(entry.rva)
+             for block in game.DIRECTORY_ENTRY_BASERELOC for entry in block.entries if entry.type==3}
+    for start, end in ((0x4366e0,0x4367fd), (0x491bb0,0x494479), (0x49d250,0x49f91c),
+                       (0x4d8d0c,0x4d8d98), (0x4cef9c,0x4cf284), (0x4c8128,0x4c8488),
+                       (0x4cb930,0x4cb960), (0x4c9140,0x4c9154), (0x4ce660,0x4cea50)):
+        assert not any(start<=target<end for target in targets), hex(start)
+    assert game.get_data(0x271c1,5)==b"\xb8\x01\x00\x00\x00"
+    assert game.get_data(0x2e765,6)==retail.get_data(0x2e765,6)
+    assert game.get_data(0x2e770,6)==retail.get_data(0x2e770,6)
     assert not game.get_warnings(), game.get_warnings()
     assert retail.OPTIONAL_HEADER.AddressOfEntryPoint == game.OPTIONAL_HEADER.AddressOfEntryPoint
     dialog = next(kind for kind in game.DIRECTORY_ENTRY_RESOURCE.entries if kind.id == 5)

@@ -1,11 +1,11 @@
 {
-  "tag": "v1.3",
+  "tag": "v1.4",
   "source_size": 975360,
-  "target_size": 1025024,
-  "target_sha256": "3e3f8af17a4e6a3c0ef6f21fbb04c9d4805e2532ece31515fa7c72d7d2b2a99a",
-  "renderer_sha256": "75ac70c67cd4297e34567b41cbed4ef7385e83a70c785023e30c6a6edee05b40",
-  "xp_target_size": 1025536,
-  "xp_target_sha256": "e4d245a26c7d776a7b6c9c17a89de983dc18ac5d4433c7808d371c0b9dd35712",
-  "xp_renderer_sha256": "02f30b8212b3848cca8604ae738f96bd301d2fa35b454d2bb8782ee3f81d75ea",
-  "patcher_sha256": "1b94346ae98805c000b0325e2086ce55f2c7161bcbbf9828682e46d6bf85f35a"
+  "target_size": 1029120,
+  "target_sha256": "799f3dcb959f51784b910ad1702a6e3cf22f9032a6c6d0f8a6ed58e8a8ee61bb",
+  "renderer_sha256": "99456da44a76591db9a7bcffe7584429a834db79c05e2bda0afed667287535b8",
+  "xp_target_size": 1029120,
+  "xp_target_sha256": "4a2d657cf09a24d4d01a42cdf67660b6e666b635bdce605e1b8db86a42199219",
+  "xp_renderer_sha256": "af14c5043f4d9e89ce4b745bc6967b118beec6ce0b3a85897145546fef1efc5b",
+  "patcher_sha256": "780f9ff438b63bb8516080e9e591d87fe1f7245f835984b3151e79c0f1b7438d"
 }

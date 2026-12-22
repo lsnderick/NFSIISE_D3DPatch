@@ -39,8 +39,8 @@ static unsigned slot, serial;
 static const unsigned alphaBits[] = {0,1,4,8};
 static DDPIXELFORMAT formats[4], indexedFormat;
 static int formatScores[4];
-static DWORD packedPalette[256], packedId;
-static BOOL paletteReady;
+static DWORD packedPalette[256], packedAlpha[256], packedId;
+static int packedFormat=-1;
 BOOL textureDirty, blankTexture, textureUnavailable, retryTexture, clampPending;
 
 static unsigned format_class(int format)
@@ -89,7 +89,7 @@ void texture_formats(void)
     memset(formats,0,sizeof(formats));
     memset(&indexedFormat,0,sizeof(indexedFormat));
     for (unsigned i=0;i<4;++i) formatScores[i]=-10000;
-    paletteReady=FALSE;
+    packedFormat=-1;
     IDirect3DDevice2_EnumTextureFormats(r.device,enum_format,NULL);
 }
 /* Only resident surfaces participate in eviction. A texture can keep its
@@ -151,6 +151,7 @@ void texture_cleanup(void)
     engineResetTextures();
     textureDirty=FALSE;
     serial=slot=0;
+    packedFormat=-1;
     memset(palettes,0,sizeof(palettes));
 }
 void texture_lost(void)
@@ -217,6 +218,13 @@ static void set_palette(const DWORD *palette)
 Texture *API engineUpdateTexture(Texture *t,const void *pixels,const DWORD *palette)
 {
     if (t && pixels) {
+        /* Repeated small tile updates often leave the pixels untouched.
+           A discarded surface still needs an upload, even for identical data. */
+        if (t->uploaded && t->source && t->source!=blankPixels &&
+            t->bytes<=sizeof(blankPixels) && !memcmp(t->source,pixels,t->bytes)) {
+            if (palette) set_palette(palette);
+            return t;
+        }
         BOOL blank=t->format==ARGB1555 && t->width==32 && t->height==32 &&
                    !memcmp(pixels,blankPixels,sizeof(blankPixels));
         if (blank && t->surface) {
@@ -291,11 +299,10 @@ static IDirectDrawPalette *native_palette(void)
     return SUCCEEDED(hr)?palettes[slot].dd:NULL;
 }
 
-static DWORD unpack(const Texture *t,unsigned pos)
+static DWORD unpack(int format,unsigned v)
 {
-    unsigned v=t->bytes==(unsigned)(t->width*t->height*2)?((const WORD *)t->source)[pos]:t->source[pos];
     unsigned a=255,red=0,g=0,b=0;
-    switch (t->format) {
+    switch (format) {
     case PAL8: return 0xff000000|(palettes[slot].colors[v]&0xffffff);
     case AP88: return ((v&0xff00)<<16)|(palettes[slot].colors[v&255]&0xffffff);
     case RGB565: red=five(v>>11); g=six((v>>5)&63); b=five(v&31); break;
@@ -339,13 +346,48 @@ static void write_menu_page(const DDSURFACEDESC *lock)
             WORD *out=(WORD *)dst+MENU_INSET-1;
             for (unsigned x=0;x<pageColumns;++x) {
                 out[0]=in[0];
-                memcpy(out+1,in,MENU_TILE*sizeof(WORD));
+                /* A constant 16 DWORDs, with no byte tail or call per tile row. */
+                WORD *to=out+1;
+                const WORD *from=in;
+                unsigned words=MENU_TILE/2;
+                __asm__ volatile("rep movsl" : "+D"(to), "+S"(from), "+c"(words) : : "memory");
                 out[MENU_CELL-1]=in[MENU_TILE-1];
                 in+=MENU_TILE;
                 out+=MENU_CELL;
             }
             dst+=lock->lPitch;
         }
+    }
+}
+
+/* Each source format has one fixed destination until texture_formats().
+   Split alpha and color for AP88 so both tables stay at 256 entries. */
+static void prepare_lookup(int format,const DDPIXELFORMAT *fmt)
+{
+    DWORD id=(format==PAL8 || format==AP88)?palettes[slot].id:0;
+    if (packedFormat==format && packedId==id) return;
+    if (format==AP88) {
+        for (unsigned i=0;i<256;++i) {
+            packedPalette[i]=pack(fmt,palettes[slot].colors[i]&0xffffff);
+            packedAlpha[i]=component(i,fmt->dwRGBAlphaBitMask);
+        }
+    } else {
+        for (unsigned i=0;i<256;++i) packedPalette[i]=pack(fmt,unpack(format,i));
+    }
+    packedFormat=format;
+    packedId=id;
+}
+
+static void lookup_row(BYTE *line,const BYTE *src,int width,BOOL wide,BOOL alpha)
+{
+    if (alpha) {
+        if (wide) for (int x=0;x<width;++x)
+            ((DWORD *)line)[x]=packedPalette[src[2*x]] | packedAlpha[src[2*x+1]];
+        else for (int x=0;x<width;++x)
+            ((WORD *)line)[x]=(WORD)(packedPalette[src[2*x]] | packedAlpha[src[2*x+1]]);
+    } else {
+        if (wide) for (int x=0;x<width;++x) ((DWORD *)line)[x]=packedPalette[src[x]];
+        else for (int x=0;x<width;++x) ((WORD *)line)[x]=(WORD)packedPalette[src[x]];
     }
 }
 
@@ -367,24 +409,28 @@ static void write_pixels(const Texture *t, const DDPIXELFORMAT *fmt, const DDSUR
             memcpy(line,t->source+y*rowBytes,rowBytes);
         return;
     }
-    if (t->format==PAL8 && !indexed && (!paletteReady || packedId!=palettes[slot].id)) {
-        for (unsigned i=0;i<256;++i) packedPalette[i]=pack(fmt,palettes[slot].colors[i]|0xff000000);
-        packedId=palettes[slot].id;
-        paletteReady=TRUE;
-    }
+    BOOL lookup=!direct && (t->format==PAL8 || (w*h>=256 &&
+                 (t->format==RGB332 || t->format==AI44 || t->format==AP88)));
+    if (lookup) prepare_lookup(t->format,fmt);
+    BOOL twoBytes=t->bytes==(unsigned)(t->width*t->height*2);
     /* Advance to floor(x*sourceWidth/w) without a division per texel.
        Driver minimum sizes and square-only textures can require resampling. */
     int step=t->width/w, remainder=t->width%w;
     for (int y=0;y<h;++y,line+=lock->lPitch) {
         unsigned pos=(h==t->height?y:y*t->height/h)*t->width;
         if (direct && w==t->width) { memcpy(line,t->source+pixelBytes*pos,pixelBytes*w); continue; }
+        if (lookup && w==t->width) {
+            lookup_row(line,t->source+(twoBytes?2*pos:pos),w,fmt->dwRGBBitCount==32,t->format==AP88);
+            continue;
+        }
         int error=0;
         for (int x=0;x<w;++x) {
             DWORD pixel;
             if (indexed) pixel=t->source[pos];
             else if (direct) pixel=((const WORD *)t->source)[pos];
-            else if (t->format==PAL8) pixel=packedPalette[t->source[pos]];
-            else pixel=pack(fmt,unpack(t,pos));
+            else if (lookup && twoBytes) pixel=packedPalette[t->source[2*pos]] | packedAlpha[t->source[2*pos+1]];
+            else if (lookup) pixel=packedPalette[t->source[pos]];
+            else pixel=pack(fmt,unpack(t->format,twoBytes?((const WORD *)t->source)[pos]:t->source[pos]));
             if (indexed) line[x]=(BYTE)pixel;
             else if (fmt->dwRGBBitCount==16) ((WORD *)line)[x]=(WORD)pixel;
             else ((DWORD *)line)[x]=pixel;
