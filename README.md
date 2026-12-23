@@ -26,11 +26,12 @@ To create the new executable, the patcher needs **`NFS2SEA.EXE`, the original 3D
 
 ### Supported editions
 
-The patcher supports **only the USA release of Need for Speed II Special Edition**. Both discs listed below contain the same supported `NFS2SEA.EXE`. The patcher was tested with game files matching these Redump entries.
+The patcher supports **only the USA release of Need for Speed II Special Edition**. All three discs listed below contain byte-for-byte identical copies of `NFS2SEA.EXE`, the executable the patcher uses.
 
 | Disc | Languages | Redump entry |
 | --- | --- | --- |
 | Original release, listed as USA, China | English and Spanish | [47221](https://redump.info/disc/47221) |
+| USA original release (Alt) | English and Spanish | [10599](https://redump.info/disc/10599) |
 | USA rerelease | English and Spanish | [16559](https://redump.info/disc/16559) |
 
 The download contains the standalone Win32 patcher. Your game installation supplies the cars, tracks, menus, music and other game files. The original and Direct3D versions share your saved games and records.
